@@ -12,6 +12,7 @@ const result={startedAt:new Date().toISOString(),members:200,database:'PostgreSQ
 let pool,restored,server;
 const hash=x=>crypto.createHash('sha256').update(x).digest('hex');
 async function main(){
+ require('node:test').mock.timers.enable({apis:['Date'],now:Date.parse(new Date().toISOString().slice(0,10)+'T08:00:00Z')});
  B.today=()=> '2026-11-14';pool=new Pool({connectionString:connection,max:10});
  assert.equal((await pool.query("SELECT count(*)::int n FROM information_schema.tables WHERE table_schema='public'")).rows[0].n,0,'Use an empty audit database');
  result.databaseVersion=(await pool.query('SHOW server_version')).rows[0].server_version;
