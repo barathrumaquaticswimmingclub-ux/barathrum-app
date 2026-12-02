@@ -42,7 +42,11 @@ function captureSwimPosition(){
   if(focus)$(focus)?.focus({preventScroll:true});window.scrollTo({left:x,top:y,behavior:'instant'});
  };
 }
+// Wait for all deferred scripts, including the mandatory email screen, before displaying a dashboard.
+const portalReady = document.readyState === 'complete' ? Promise.resolve() :
+ new Promise(resolve=>document.addEventListener('DOMContentLoaded',resolve,{once:true}));
 async function refresh(options={}){
+ await portalReady;
  if(loggingOut)return;
  const background=options.background===true;
  if(background&&(loading||document.querySelector('dialog[open]')))return;
@@ -55,7 +59,7 @@ async function refresh(options={}){
   const restore=captureSwimPosition(),sameView=!!renderedSnapshot&&renderedSnapshot.profil?.id===d.profil?.id;
   render(d);renderedSnapshot=d;pendingSwim=null;setSwimDataAvailable(false);
   $('login').hidden=true;$('dashboard').hidden=false;$('logout').hidden=false;$('statusMessage').textContent='';if(sameView)restore();
-  if(!ownerMode&&d.viewRefs?.length&&!document.hidden)await request('viewed',{entries:typeof visibleParentRefs==='function'?visibleParentRefs(d):d.viewRefs});await refreshNotifications();
+  if(!ownerMode&&!d.emailRequired&&d.viewRefs?.length&&!document.hidden)await request('viewed',{entries:typeof visibleParentRefs==='function'?visibleParentRefs(d):d.viewRefs});await refreshNotifications();
  }catch(e){if(sequence!==swimRefreshSequence)return;if(e.status===403&&familyChild){familyChild=null;try{sessionStorage.removeItem('brtm-family-child');}catch{}if(typeof resetFamilyView==='function')resetFamilyView();await refresh();return;}if(e.status===401){showLogin();throw e;}if(!background){$('statusMessage').textContent='Data belum diperbarui. Periksa koneksi lalu coba lagi.';$('statusMessage').className='error';}throw e;}
  finally{if(sequence===swimRefreshSequence){loading=false;$('refresh').disabled=false;}}
 }

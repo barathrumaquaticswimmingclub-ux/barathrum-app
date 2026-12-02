@@ -73,10 +73,26 @@ const B=require('./business'),N=require('./notifications'),{initDb,createApp,pas
  const dom=new JSDOM(fs.readFileSync('public/swim/index.html','utf8').replace(/<script[^>]*src[^>]*><\/script>/g,''),{url:'https://brtm.test/swim/',runScripts:'outside-only',virtualConsole:vc}),w=dom.window;
  w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};w.HTMLDialogElement.prototype.close=function(){this.open=false;this.dispatchEvent(new w.Event('close'));};w.matchMedia=()=>({matches:false});w.crypto.randomUUID=crypto.randomUUID;
  w.fetch=async(url,o={})=>{const r=await parent[(o.method||'GET').toLowerCase()](url).set('X-BRTM-Request','1').send(o.body?JSON.parse(o.body):undefined);return {ok:r.status<400,status:r.status,json:async()=>r.body};};
- w.eval(['progression.js','swim/swim.js','swim/feedback.js','swim/inbox.js','swim/portal.js','swim/family.js'].map(p=>fs.readFileSync('public/'+p,'utf8')).join('\n')+'\nwindow.familyTestState=()=>({profile:parentSnapshot?.profil.id,notifications:inboxNotifications});');
+ const portalScripts = Array.from(new JSDOM(fs.readFileSync('public/swim/index.html','utf8')).window.document.scripts)
+  .map(script=>script.getAttribute('src')?.split('?')[0])
+  .filter(src=>['/progression.js','/swim/swim.js','/swim/feedback.js','/swim/inbox.js','/swim/portal.js','/swim/family.js','/swim/email-required.js'].includes(src));
+ w.eval(portalScripts.map(src=>fs.readFileSync('public'+src,'utf8')).join('\n')+'\nwindow.familyTestState=()=>({profile:parentSnapshot?.profil.id,notifications:inboxNotifications});');
  await new Promise(r=>setTimeout(r,1000));
  assert(w.document.querySelector('[data-family-child="'+a.id+'"]'));
+ // The linked child has no billing email yet. The primary child already uses the same address.
+ await pool.query("UPDATE data_klub SET data=data-'emailOrtu' WHERE id=$1",[b.id]);
  await w.eval('selectFamilyChild('+JSON.stringify(b.id)+')');
+ assert(w.document.getElementById('requiredEmailForm'));
+ assert(!w.document.querySelector('.family-panel, .parent-tabs'));
+ w.eval('drawParentPortal()');
+ assert(w.document.getElementById('requiredEmailForm'));
+ assert(!w.document.querySelector('.family-panel, .parent-tabs'));
+ w.document.getElementById('requiredParentEmail').value='family@example.com';
+ const form=w.document.getElementById('requiredEmailForm');
+ await form.onsubmit({preventDefault(){},target:form});
+ assert(!w.document.getElementById('requiredEmailForm'));
+ assert.equal((await call(parent,'get','/swim/api/dashboard?child='+b.id)).profil.emailOrtu,'family@example.com');
+ assert.equal((await call(parent,'get','/swim/api/dashboard')).profil.emailOrtu,'family@example.com');
  assert.equal(w.familyTestState().profile,b.id);assert(w.document.querySelector('[data-family-child="'+b.id+'"][aria-pressed="true"]'));
  w.document.querySelector('[data-portal-tab=payments]').click();await new Promise(r=>setTimeout(r,20));
  assert(w.document.querySelector('a[href="/swim/api/statement?child='+b.id+'"]'));
