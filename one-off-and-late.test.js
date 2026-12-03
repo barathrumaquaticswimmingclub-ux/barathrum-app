@@ -44,6 +44,21 @@ const {initDb,createApp,passwordHash}=require('./server');
  await call(regularParent,'post','/swim/api/regular',{},400);
  const regOptions=await call(regularParent,'get','/swim/api/regular/options');assert.deepEqual(regOptions.slots.map(s=>s.mulai),['08:00','09:00','15:00','16:00']);
  const booked=await call(regularParent,'post','/swim/api/regular',{mulai:'09:00'});const rs=(await call(regularParent,'get','/swim/api/dashboard')).jadwal.find(s=>s.id===booked.jadwalId);assert.equal(rs.mulai,'09:00');assert.equal(rs.coaches.length,2);assert((await call(ilyas,'get','/api/jadwal')).some(s=>s.id===booked.jadwalId));assert.equal((await call(owner,'get','/api/pembayaran')).find(p=>p.atletId===regular.id).sisaPertemuan,4);
+ // A missed participant can be added to a completed session without rewriting attendance.
+ const past=await create('jadwal',{nama:'Semi Private Rabu',tanggal:'2026-11-25',jenisKelas:a.kelompok,mulai:'16:00',selesai:'17:00',lokasi:'Hotel Grand Wahid',coachId:'2',atletIds:[b.id]});
+ const prior=await create('absensi',{atletId:b.id,jadwalId:past.id,tanggal:past.tanggal,status:'Izin'});
+ const correction={...past,atletIds:[b.id,d.id],alasanPerubahan:'Peserta hadir, terlewat dari daftar sesi'};
+ await call(panji,'put','/api/jadwal/'+past.id,correction,403);
+ await call(owner,'put','/api/jadwal/'+past.id,{...correction,alasanPerubahan:''},400);
+ await call(owner,'put','/api/jadwal/'+past.id,{...correction,atletIds:[d.id]},400);
+ const corrected=(await call(owner,'put','/api/jadwal/'+past.id,correction)).data;
+ assert.equal(corrected.id,past.id);assert.deepEqual(corrected.atletIds,[b.id,d.id]);assert.deepEqual(corrected.oneOffAthleteIds,[d.id]);
+ assert.equal(corrected.jadwalSebelumnya,undefined);
+ await app.locals.maintain();
+ assert((await call(panji,'get','/api/jadwal')).some(s=>s.id===past.id&&s.atletIds.includes(d.id)));
+ assert((await call(owner,'get','/api/absensi')).some(r=>r.id===prior.id&&r.status==='Izin'));
+ await call(panji,'post','/api/absensi',{atletId:d.id,jadwalId:past.id,tanggal:past.tanggal,status:'Hadir'},201);
+ await call(owner,'put','/api/jadwal/'+past.id,{...corrected,lokasi:'Lokasi lain',alasanPerubahan:'Perubahan lokasi'},400);
  // Staff may report before midnight, with explicit reason and current photo/GPS.
  clock='23:59:00';const photo='data:image/jpeg;base64,'+(await sharp({create:{width:800,height:600,channels:3,background:'#1260bb'}}).jpeg().toBuffer()).toString('base64');
  const late={requestId:'late-same-day-check-in-12345',slotKeys:[today+'|15:00|16:00'],photo,location:{latitude:-7.3,longitude:110.5,accuracy:12,timestamp:Date.now()}};

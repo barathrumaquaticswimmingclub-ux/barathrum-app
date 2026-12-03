@@ -340,14 +340,29 @@ function createApp({ pool, setupHash = process.env.BRTM_SETUP_HASH || require('.
       if (!Array.isArray(input.atletIds) || !input.atletIds.length) throw fail(400, 'Pilih minimal satu atlet untuk sesi');
       out.atletIds = [...new Set(input.atletIds.map(id))];
       B.validateCapacity(out.jenisKelas, out.atletIds.length);
-      for (const aid of out.atletIds) { const a = await record(db, 'atlet', aid); if (a.status === 'Nonaktif' || B.canonical(a.kelompok) !== out.jenisKelas) throw fail(400, 'Atlet sesi harus aktif dan sesuai jenis kelas'); }
-      out.catatan = text(input.catatan, 'Catatan', false, 2000);
-      const moving = old && (old.tanggal !== out.tanggal || old.mulai !== out.mulai || old.selesai !== out.selesai || old.coachId !== out.coachId || old.jenisKelas !== out.jenisKelas || JSON.stringify(old.atletIds) !== JSON.stringify(out.atletIds));
-      if (moving) {
-        if ((await rows(db, 'absensi')).some(a => a.jadwalId === old.id)) throw fail(400, 'Sesi yang sudah memiliki absensi tidak boleh dipindah. Buat sesi berikutnya.');
-        out.alasanPerubahan = text(input.alasanPerubahan, 'Alasan jadwal/pelatih pengganti', true, 500); out.jadwalSebelumnya = { tanggal: old.tanggal, mulai: old.mulai, selesai: old.selesai, coachId: old.coachId };
-      }
       out.statusSesi=input.statusSesi||old?.statusSesi||'Terjadwal';
+      const previousIds=(old?.atletIds||[]).map(String);
+      const rosterChanged=JSON.stringify(previousIds)!==JSON.stringify(out.atletIds);
+      const addedIds=out.atletIds.filter(aid=>!previousIds.includes(aid));
+      const moved=old&&['tanggal','mulai','selesai','coachId','jenisKelas','lokasi'].some(k=>String(old[k])!==String(out[k]));
+      const moving=old&&(moved||rosterChanged);
+      const appendToExisting=old&&!moved&&out.tanggal<=B.today()&&out.statusSesi==='Terjadwal'&&
+        (old.statusSesi||'Terjadwal')==='Terjadwal'&&addedIds.length&&previousIds.every(aid=>out.atletIds.includes(aid));
+      for (const aid of appendToExisting?addedIds:out.atletIds) {
+        const a=await record(db,'atlet',aid);
+        if(a.status==='Nonaktif'||B.canonical(a.kelompok)!==out.jenisKelas)throw fail(400,'Atlet sesi harus aktif dan sesuai jenis kelas');
+      }
+      out.catatan = text(input.catatan, 'Catatan sesi', false, 2000);
+      if (moving) {
+        const recorded=(await rows(db,'absensi')).some(a=>a.jadwalId===old.id);
+        if(recorded&&!appendToExisting)throw fail(400,'Sesi sudah memiliki absensi. Hanya peserta tambahan yang dapat ditambahkan tanpa mengubah jadwal.');
+        out.alasanPerubahan=text(input.alasanPerubahan,'Alasan perubahan sesi',true,500);
+        if(appendToExisting){
+          out.atletIds=[...previousIds,...addedIds];
+          out.oneOffAthleteIds=[...new Set([...(old.oneOffAthleteIds||[]).map(String),...addedIds])];
+          out.oneOffRemovedAthleteIds=(old.oneOffRemovedAthleteIds||[]).map(String).filter(aid=>!addedIds.includes(aid));
+        }else out.jadwalSebelumnya={tanggal:old.tanggal,mulai:old.mulai,selesai:old.selesai,coachId:old.coachId};
+      }
       if(!['Terjadwal','Libur'].includes(out.statusSesi))throw fail(400,'Status sesi tidak valid');
       if(old?.statusSesi==='Libur' && (moving||out.statusSesi!=='Libur'))throw fail(400,'Sesi libur sudah tercatat. Buat jadwal pengganti baru.');
       out.alasanLibur=out.statusSesi==='Libur'?text(input.alasanLibur||old?.alasanLibur,'Alasan libur',true,500):'';
@@ -355,7 +370,7 @@ function createApp({ pool, setupHash = process.env.BRTM_SETUP_HASH || require('.
         if((await rows(db,'absensi')).some(a=>a.jadwalId===old?.id))throw fail(400,'Sesi yang sudah diabsen tidak boleh diliburkan');
         await require('./holidays').extendPackages(db,user,out,payments,save);
       }
-      const clash = (await rows(db, 'jadwal')).find(s => s.statusSesi!=='Libur' && out.statusSesi!=='Libur' && s.id !== old?.id && s.tanggal === out.tanggal && s.mulai < out.selesai && s.selesai > out.mulai && (s.coachId === out.coachId || s.atletIds?.some(a => out.atletIds.includes(String(a)))));
+      const clash = (await rows(db, 'jadwal')).find(s => s.statusSesi!=='Libur' && out.statusSesi!=='Libur' && s.id !== old?.id && s.tanggal === out.tanggal && s.mulai < out.selesai && s.selesai > out.mulai && (appendToExisting ? s.atletIds?.some(a=>addedIds.includes(String(a))) : s.coachId === out.coachId || s.atletIds?.some(a => out.atletIds.includes(String(a)))));
       if (clash) throw fail(400, 'Jadwal bentrok dengan sesi ' + clash.nama); return out;
     }
     if (kind === 'pembayaran') {
