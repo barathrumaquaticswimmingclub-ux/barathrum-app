@@ -46,11 +46,12 @@ function captureSwimPosition(){
 const portalReady = document.readyState === 'complete' ? Promise.resolve() :
  new Promise(resolve=>document.addEventListener('DOMContentLoaded',resolve,{once:true}));
 async function refresh(options={}){
+ const viewVersion=swimViewVersion;
  await portalReady;
- if(loggingOut)return;
+ if(loggingOut||viewVersion!==swimViewVersion)return;
  const background=options.background===true;
  if(background&&(loading||document.querySelector('dialog[open]')))return;
- const viewVersion=swimViewVersion,child=selectedId,sequence=++swimRefreshSequence;loading=true;
+ const child=selectedId,sequence=++swimRefreshSequence;loading=true;
  if(!background){$('refresh').disabled=true;$('statusMessage').textContent='Memuat data terbaru…';$('statusMessage').className='';}
  try{
   const d=await request(child?'owner/atlet/'+child:'dashboard');
@@ -91,7 +92,10 @@ $('logout').onclick=async()=>{
 // Live data while open; no personal data is written to browser storage or offline cache.
 setInterval(()=>{if(!document.hidden&&!$('dashboard').hidden)refresh({background:true}).catch(()=>{});},30000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!$('dashboard').hidden)refresh({background:true}).catch(()=>{});});
-refresh().catch(e=>{if(e.status!==401)$('loginMessage').textContent='Belum terhubung. Periksa koneksi internet.';}).finally(()=>window.brtmSplash?.finish());
+const initialRefreshSequence=swimRefreshSequence;
+portalReady.then(()=>{
+ if(initialRefreshSequence===swimRefreshSequence)return refresh();
+}).catch(e=>{if(e.status!==401)$('loginMessage').textContent='Belum terhubung. Periksa koneksi internet.';}).finally(()=>window.brtmSplash?.finish());
 
 $('content').addEventListener('error',e=>{if(e.target.matches('.child-photo'))e.target.replaceWith(document.createTextNode(e.target.dataset.initial||'•'));},true);
 function renderOwner(d){
