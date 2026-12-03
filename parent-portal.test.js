@@ -10,6 +10,8 @@ const B=require('./business'),{initDb,createApp,passwordHash}=require('./server'
  const create=async(n,c)=>(await call(owner,'post','/api/atlet',{nama:n,kelompok:c,status:'Aktif'},201)).body.data;
  const a=await create('Portal Regular','Private Class'),b=await create('Portal Prestasi','Prestasi Class');
  const bill=(await call(owner,'post','/api/pembayaran',{atletId:a.id,tanggal:'2026-11-01',status:'Lunas'},201)).body.data;
+ // Keep this historical fixture active while testing the portal, independently of the wall clock.
+ await pool.query("UPDATE data_klub SET data=data||'{\"statusManual\":\"Aktif\"}'::jsonb WHERE id=$1",[bill.id]);
  const slots=[];for(const day of [11,12,14,15])slots.push((await call(owner,'post','/api/jadwal',{nama:'Portal '+day,tanggal:'2026-11-'+day,jenisKelas:a.kelompok,mulai:'15:00',selesai:'16:00',lokasi:'Pondok Selfie',coachId:'2',atletIds:[a.id]},201)).body.data);
  await call(owner,'post','/api/absensi',{atletId:a.id,jadwalId:slots[1].id,tanggal:slots[1].tanggal,status:'Hadir',catatan:'Latihan selesai dengan baik'},201);
  await call(owner,'post','/api/perkembangan',{atletId:a.id,jadwalId:slots[1].id,tanggal:slots[1].tanggal,catatan:'kepala kurang tunduk'},201);
