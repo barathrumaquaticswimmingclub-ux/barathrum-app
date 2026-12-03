@@ -68,7 +68,7 @@ async function main(){
  const pemula=request.agent(app);await send(pemula,'post','/swim/api/login',{username:'Pemula',password:'brtm'});assert.equal((await pemula.get('/swim/api/announcements/'+promoOut.id+'/photo')).status,404);
  assert.equal((await coach.get('/api/community/announcements/'+promoOut.id+'/photo')).status,403);
  assert.equal((await owner.get('/api/community/announcements/'+promoOut.id+'/photo')).status,200);
- const pushed=[];await N.deliver(pool,async(s,payload)=>pushed.push(JSON.parse(payload)));assert(pushed.some(p=>p.image==='/swim/api/announcements/'+promoOut.id+'/photo'));assert(pushed.every(p=>Buffer.byteLength(JSON.stringify(p))<4000));
+ const pushed=[];await N.deliver(pool,async(s,payload)=>pushed.push(JSON.parse(payload)));assert(pushed.some(p=>p.image==='/swim/api/announcements/'+promoOut.id+'/photo?child='+a.id));assert(pushed.every(p=>Buffer.byteLength(JSON.stringify(p))<4000));
  const allOut=await send(owner,'post','/api/community/announcements',{...promo,requestId:'promotion-all-class-test',className:'Semua kelas'},201);assert.equal(allOut.recipient_count,3);assert((await send(pemula,'get','/swim/api/notifications')).some(n=>n.photo_id===allOut.id));
  await send(owner,'post','/api/community/announcements',{...promo,requestId:'promotion-broken-photo',photo:{mime:'image/png',base64:Buffer.from('not an image').toString('base64')}},400);
  assert((await send(owner,'get','/api/community/announcements')).find(n=>n.id===promoOut.id).has_photo);

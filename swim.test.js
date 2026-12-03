@@ -71,7 +71,7 @@ async function main(){
   assert.equal((await body(owner.get('/api/formulir'))).find(x=>x.kind==='prestasi').form_url,'https://docs.google.com/forms/d/e/test_form_id_123/viewform');checks++;
   await body(send('prestasi',{action:'register',formId:'test_form_id_123',formUrl:'https://evil.test/viewform'}),400);
   const photo={mime:'image/png',base64:require('fs').readFileSync('public/icons/brtm-brand-512.png').toString('base64')};
-  const revised={...payload,nama:'Form Profil Lengkap',namaPanggilan:'Profil',namaOrtu:'Wali Profil',tanggalLahir:'21-05-2018',sekolah:'SD Contoh',kelasSekolah:'2',tujuan:'Belajar renang',foto:photo,persetujuan:'Saya telah membaca dan menyetujui ketentuan BRTM.',versiKetentuan:'BRTM-2026-11-08',jadwalPilihan:'Hari yang dipilih — selain Regular: Senin; Jam yang dipilih — selain Regular: 07.00–08.00'};
+  const revised={...payload,emailOrtu:'wali@example.com',nama:'Form Profil Lengkap',namaPanggilan:'Profil',namaOrtu:'Wali Profil',tanggalLahir:'21-05-2018',sekolah:'SD Contoh',kelasSekolah:'2',tujuan:'Belajar renang',foto:photo,persetujuan:'Saya telah membaca dan menyetujui ketentuan BRTM.',versiKetentuan:'BRTM-2026-11-08',jadwalPilihan:'Hari yang dipilih — selain Regular: Senin; Jam yang dipilih — selain Regular: 07.00–08.00'};
   assert.equal((await body(send('nonprestasi',{responseId:'revised-no-consent',data:{...revised,persetujuan:''}}))).status,'Perlu diperiksa');
   assert.equal((await body(send('nonprestasi',{responseId:'revised-valid',data:revised}))).status,'Tersambung');
   const full=(await body(owner.get('/api/atlet'))).find(x=>x.nama===revised.nama);assert.equal(full.jadwalPilihan,revised.jadwalPilihan);assert.equal(full.tanggalLahir,'2018-05-21');assert.equal(full.namaPanggilan,'Profil');assert.equal(full.foto,'/api/atlet/'+full.id+'/foto');
@@ -103,6 +103,16 @@ async function main(){
   assert.equal(edited.username,'wali dua baru');assert.equal(edited.active,true);assert(!JSON.stringify(edited).includes('baru-aman'));
   const logs=(await pool.query("SELECT * FROM brtm_audit WHERE action='ubah-akses-orangtua'")).rows;
   assert.equal(logs.length,2);assert(!JSON.stringify(logs).includes('baru-aman'));
+  // Parent and Owner share the accumulated balance and prepaid expiry.
+  const addBalance=async data=>pool.query("INSERT INTO data_klub(jenis,data) VALUES('pembayaran',$1)",[JSON.stringify({atletId:b.id,namaAtlet:b.nama,jenisKelas:'Private Class',status:'Lunas',jumlah:400000,totalPertemuan:4,...data})]);
+  await addBalance({tanggal:today,tanggalBerakhir:B.addMonth(today),pemakaianAwal:3});
+  await addBalance({tanggal:B.addDays(B.addMonth(today),1),tanggalBerakhir:B.addMonth(B.addMonth(today)),pemakaianAwal:0});
+  const accumulated=await body(other.get('/swim/api/dashboard'));
+  assert.equal(accumulated.latihan.sisaPertemuan,5);assert.equal(accumulated.latihan.kuota,4);
+  assert.equal(accumulated.latihan.berlakuSampai,B.addMonth(B.addMonth(today)));
+  assert.equal(accumulated.latihan.rincianKuota.length,2);
+  const ownerBalance=await body(owner.get('/api/owner/athlete/'+b.id+'/dashboard'));
+  assert.deepEqual(ownerBalance.latihan,accumulated.latihan);
   await db.close();console.log('PASS '+checks+' BRTM SWIM/form checks: isolation, identity matching, duplicates, quota correction, revocation, Google keys and existing histories.');
 }
 main().catch(e=>{console.error(e);process.exit(1);});
