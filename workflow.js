@@ -26,7 +26,7 @@ async function billing(db,packs){
     const existing=related.find(p=>p.periode===month);
     if(existing?.status==='Belum Lunas'&&existing.totalTagihan>0)await noticeBill(db,a,'prestasi-periode:'+a.id+':'+month,{paymentId:existing.id,jumlah:existing.jumlah,biayaPendaftaran:existing.biayaPendaftaran||0,potonganDiskon:existing.potonganDiskon||0,totalTagihan:existing.totalTagihan,periode:month,...B.prestasiCycle(month,first[a.id]),jatuhTempo:B.prestasiDue(month)});
    }
-  }else if(related[0]?.sisaPertemuan===0){const p=related[0];await noticeBill(db,a,'paket-habis:'+p.id,{jumlah:p.jumlah,biayaPendaftaran:0,potonganDiskon:p.potonganDiskon,totalTagihan:p.jumlah-p.potonganDiskon,totalPertemuan:p.totalPertemuan});}
+  }
  }
 }
 async function retireEarlyNotices(db){
@@ -46,9 +46,9 @@ async function materialize(db,{rows,save},user={id:null,username:'sistem-jadwal'
  const slots=(await db.query('SELECT * FROM brtm_weekly_slots ORDER BY id')).rows.filter(s=>!require('./regular').isRegular({jenisKelas:s.class_name}));
  const schedules=await rows(db,'jadwal'),attendance=await rows(db,'absensi');
  for(const s of [...schedules])if(s.weeklyKey&&s.atletIds?.length&&s.tanggal>=B.today()&&require('./regular').isRegular(s)&&!s.regularFlex&&s.statusSesi!=='Libur'&&!attendance.some(r=>r.jadwalId===s.id)){await save(db,user,'jadwal',{...s,atletIds:[],regularFixedRetired:true},s);schedules.splice(schedules.indexOf(s),1);}
- const paidPacks=(await rows(db,'pembayaran')).filter(p=>(p.status==='Lunas'||p.automaticRenewal&&p.status==='Belum Lunas')&&p.statusManual!=='Kedaluwarsa');
+ const rosterPackages=await rows(db,'pembayaran');
  // Recover only recent dates supported by the Owner's recorded weekly assignment.
- // Paid late additions may restore roster membership under Owner authorization; no attendance is generated.
+ // A valid package and weekly assignment can restore roster membership without creating attendance.
  const changes=(await db.query("SELECT record_id,before_data,created_at FROM brtm_audit WHERE action='ubah-jadwal-mingguan' ORDER BY created_at,id")).rows;
  for(let offset=-7;offset<days;offset++){
   const tanggal=B.addDays(B.today(),offset),day=new Date(tanggal+'T12:00:00Z').getUTCDay();
@@ -58,10 +58,10 @@ async function materialize(db,{rows,save},user={id:null,username:'sistem-jadwal'
    const known=edits.some(c=>new Date(c.created_at).getTime()<=cutoff);
    const later=edits.find(c=>new Date(c.created_at).getTime()>cutoff);
    const historical=known?(later?.before_data||s):null;
-   // Owner-authorized late-entry repair: a paid package and a weekly assignment
+   // Owner-authorized late-entry repair: a valid package and a weekly assignment
    // jointly support roster membership, never attendance, within the last 7 days.
    const sourceIds=s.place==='Prestasi'?athletes.filter(a=>a.status==='Aktif'&&B.canonical(a.kelompok)==='Prestasi Class').map(a=>String(a.id)):(s.athlete_ids||[]).map(String);
-   const paidIds=sourceIds.filter(id=>paidPacks.some(p=>String(p.atletId)===id&&B.canonical(p.jenisKelas)===B.canonical(s.class_name)&&require('./roster-eligibility').paidCovers(p,tanggal)));
+   const paidIds=sourceIds.filter(id=>rosterPackages.some(p=>String(p.atletId)===id&&B.canonical(p.jenisKelas)===B.canonical(s.class_name)&&require('./roster-eligibility').paidCovers(p,tanggal)));
    if(s.place==='Prestasi'){const session=schedules.find(j=>j.weeklyKey==='weekly:'+s.id&&j.tanggal===tanggal);return session||paidIds.length?[{...s,athlete_ids:[...new Set([...(session?.atletIds||[]).map(String),...paidIds])],historicalPrestasi:true}]:[];}
    if(!historical)return paidIds.length?[{...s,athlete_ids:paidIds}]:[];
    const same=['coach_id','place','weekday','start_time','end_time','class_name'].every(k=>String(historical[k])===String(s[k]));

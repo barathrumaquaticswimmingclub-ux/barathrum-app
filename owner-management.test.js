@@ -82,6 +82,9 @@ const B=require('./business'),{initDb,createApp,passwordHash}=require('./server'
  const sample=(id,tanggal,status,extra={})=>({id,atletId:a.id,tanggal,periode:tanggal.slice(0,7),jenisKelas:a.kelompok,status,statusMasaBerlaku:status==='Lunas'?'Aktif':'Kedaluwarsa',berlakuSampai:B.monthEnd(tanggal),sisaPertemuan:4,totalPertemuan:4,totalTagihan:200000,...extra});
  uiState.records.pembayaran=[sample('901','2026-10-01','Belum Lunas'),sample('902','2026-11-01','Lunas'),sample('903','2026-09-01','Belum Lunas',{dibatalkan:true}),sample('904','2026-09-01','Lunas',{atletId:ap.id,jenisKelas:'Prestasi Class',periodeMulai:'2026-09-10',periodeSelesai:'2026-10-10'})];
  const filterPayments=(month='',status='')=>{w.document.getElementById('monthFilter').value=month;w.document.getElementById('monthFilter').dispatchEvent(new w.Event('change'));w.document.getElementById('filter').value=status;w.document.getElementById('filter').dispatchEvent(new w.Event('change'));return w.document.getElementById('records').textContent;};
+ filterPayments();
+ w.document.querySelector('[data-wf=payment-settle][data-id="901"]').click();assert(w.document.getElementById('wfBody').textContent.includes('200.000'));assert(!w.document.getElementById('f_kuota'));w.document.getElementById('wfCancel').click();
+ w.document.querySelector('[data-wf=payment-open][data-id="'+a.id+'"]').click();assert(w.document.getElementById('f_kuota'));assert.equal(w.document.querySelector('#wfBody [name=status]').value,'Lunas');w.document.getElementById('wfCancel').click();
  assert(filterPayments().includes('Belum Lunas'),'Old debt must take precedence over newer paid package');
  assert(filterPayments('','Belum Lunas').includes(a.nama));assert(!w.document.getElementById('records').textContent.includes(ap.nama));
  let filtered=filterPayments('2026-11','Lunas');assert(filtered.includes('1 Nov 2026'));assert(!filtered.includes('1 Okt 2026'));

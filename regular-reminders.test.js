@@ -30,11 +30,17 @@ const B=require('./business'),{initDb,createApp,passwordHash}=require('./server'
  assert.equal((await call(owner,'get','/api/pembayaran')).find(x=>x.id===p.id).sisaPertemuan,4);
  await call(parent,'post','/swim/api/regular',{mulai:'16:00'});assert(!(await call(fauzan,'get','/api/jadwal')).find(s=>s.id===sid).atletIds.includes(a.id));
  await call(parent,'post','/swim/api/regular',{batal:true});
- await call(owner,'post','/api/owner/regular/'+b.id,{tanggal:day,mulai:'15:00'},409);
+ const unpaidParent=supertest.agent(app);
+ await call(unpaidParent,'post','/swim/api/login',{username:b.nama,password:'brtm'});
+ const unpaidSlot=(await call(unpaidParent,'post','/swim/api/regular',{mulai:'15:00'})).jadwalId;
+ assert.equal((await call(owner,'post','/api/owner/regular/'+b.id,{tanggal:day,mulai:'15:00'})).jadwalId,unpaidSlot);
  await call(parent,'post','/swim/api/regular',{mulai:'15:00'});
  const session=(await call(fauzan,'get','/api/jadwal')).find(s=>s.atletIds.includes(a.id)&&s.tanggal===day);
  await call(ilyas,'post','/api/session-entry',{jadwalId:session.id,atletId:a.id,tanggal:day,status:'Hadir',noted:'Sudah berlatih baik.'},403);
  clock='15:00:00';await call(ilyas,'post','/api/session-entry',{jadwalId:session.id,atletId:a.id,tanggal:day,status:'Hadir',noted:'Sudah berlatih baik.'});
+ await call(fauzan,'post','/api/session-entry',{jadwalId:unpaidSlot,atletId:b.id,tanggal:day,status:'Hadir',noted:'Absen paket manual belum lunas.'});
+ const unpaidBalance=(await call(unpaidParent,'get','/swim/api/dashboard')).latihan;
+ assert.equal(unpaidBalance.sisaPertemuan,7);assert.equal(unpaidBalance.paketLunas,false);
  assert.equal((await call(fauzan,'get','/api/absensi')).filter(r=>r.atletId===a.id).length,1);
  assert.equal((await call(owner,'get','/api/pembayaran')).find(x=>x.id===p.id).sisaPertemuan,3);
  const doneOptions=await call(parent,'get','/swim/api/regular/options');assert.equal(doneOptions.selesaiDiabsen,true);assert(doneOptions.slots.every(s=>!s.terdaftar&&!s.tersedia));
@@ -54,7 +60,7 @@ const B=require('./business'),{initDb,createApp,passwordHash}=require('./server'
  await call(parent,'post','/swim/api/regular',{mulai:'15:00'},409);
  const late=await call(owner,'post','/api/owner/regular/'+a.id,{tanggal:day});
  assert(late.jadwalId);
- await call(owner,'post','/api/owner/regular/'+b.id,{tanggal:day},409);
+ await call(owner,'post','/api/owner/regular/'+b.id,{tanggal:day});
  clock='14:00:00';
  const nextOptions=await call(parent,'get','/swim/api/regular/options');assert.equal(nextOptions.selesaiDiabsen,false);assert(nextOptions.slots.some(s=>s.terdaftar));
  const fs=require('node:fs'),{JSDOM}=require('jsdom');

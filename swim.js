@@ -108,7 +108,8 @@ function mount(app, h) {
     const settled=packs.filter(p=>p.status==='Lunas'&&!p.sppTidakDitagih);
     const sppState=(await SPP.summaries(pool))[a.id]||{saldoKredit:0,sppMenungguOwner:false};
     const paid = packs.filter(p => B.cashReceived(p)>0).sort((x, y) => String(y.dibayarPada || y.tanggal).localeCompare(String(x.dibayarPada || x.tanggal)) || Number(y.id) - Number(x.id));
-    const pack = packs.find(p => p.statusMasaBerlaku === 'Aktif') || packs[0];
+    const classPacks=packs.filter(p=>B.canonical(p.jenisKelas)===B.canonical(a.kelompok));
+    const pack = classPacks.filter(p=>p.statusMasaBerlaku==='Aktif'&&(prestasi||p.sisaPertemuan>0)).sort(B.oldestPackageFirst)[0] || classPacks[0];
     const attendance = ownAttendance.sort((x, y) => String(y.tanggal).localeCompare(String(x.tanggal)) || Number(y.id) - Number(x.id));
     const present = attendance.filter(x => x.status === 'Hadir');
     const evaluations = ownEvaluations.sort((x, y) => String(y.tanggal).localeCompare(String(x.tanggal)) || Number(y.id) - Number(x.id));

@@ -85,5 +85,53 @@ const B=require('./business'),{initDb,createApp,passwordHash}=require('./server'
   assert.equal(next.tanggal,'2026-11-23');assert.equal(next.status,'Belum Lunas');assert.equal(next.sisaPertemuan,3);assert.equal(entry.paketId,next.id);
   if(before){assert.equal(next.id,before.id);assert.equal(next.berlakuSampai,before.berlakuSampai);assert.equal(next.totalTagihan,before.totalTagihan);}
  }
+ // A package is usable through its end date. The next day renews exactly once
+ // for every active session class, even with unspent meetings in the old one.
+ B.today=()=> '2026-12-10';
+ const expiring=[];
+ for(const [kelas,terms] of Object.entries(B.CLASSES).filter(([,c])=>c.sesi)){
+  const child=(await call(o,'post','/api/atlet',{nama:'Expiry '+kelas,kelompok:kelas,status:'Aktif'},201)).data;
+  const old=(await call(o,'post','/api/owner/activation',{atletId:child.id,requestId:'expiry-'+child.id+'-opening',tanggal:'2026-11-10',berakhir:B.today(),kuota:terms.sesi,sisa:2,harga:terms.tarif,status:'Belum Lunas'})).data;
+  expiring.push({child,old,terms});
+ }
+ await app.locals.maintain();
+ let bills=await call(o,'get','/api/pembayaran');
+ for(const {old} of expiring)assert(!bills.some(p=>p.renewalFrom===old.id));
+ B.today=()=> '2026-12-11';
+ await app.locals.maintain();await app.locals.maintain();
+ bills=await call(o,'get','/api/pembayaran');
+ for(const {child,old,terms} of expiring){
+  const next=bills.filter(p=>p.renewalFrom===old.id);assert.equal(next.length,1);assert.equal(next[0].status,'Belum Lunas');
+  assert.equal(next[0].sisaPertemuan,terms.sesi);assert.equal(next[0].totalTagihan,terms.tarif);
+  const dashboard=await call(o,'get','/api/owner/athlete/'+child.id+'/dashboard');
+  assert.equal(dashboard.latihan.sisaPertemuan,terms.sesi);
+ }
+
+ // A queued purchase can be used as soon as the old balance runs out.
+ // An overlapping package with a shorter end date must also wait its turn.
+ for(const mode of ['queued','overlap']){
+  const child=(await call(o,'post','/api/atlet',{nama:'FIFO '+mode,kelompok:'Private Class',status:'Aktif'},201)).data;
+  const old=(await call(o,'post','/api/owner/activation',{atletId:child.id,requestId:'fifo-'+mode+'-opening',tanggal:'2026-12-01',berakhir:'2026-12-31',kuota:4,sisa:1,harga:400000,status:'Belum Lunas'})).data;
+  const purchase={atletId:child.id,requestId:'fifo-'+mode+'-purchase',purchaseNew:true,tanggal:mode==='queued'?'2027-01-01':'2026-12-01',berakhir:mode==='queued'?'2027-02-01':'2026-12-20',kuota:4,harga:400000,status:'Lunas',dibayarPada:B.today()};
+  const paid=(await call(o,'post','/api/owner/payment',purchase)).data;
+  assert.equal((await call(o,'post','/api/owner/payment',purchase)).data.id,paid.id);
+  const dashboard=()=>call(o,'get','/api/owner/athlete/'+child.id+'/dashboard');
+  assert.equal((await dashboard()).latihan.sisaPertemuan,5);
+  for(const [i,status] of ['Hadir','Alpa'].entries()){
+   const hour=(mode==='queued'?9:11)+i;
+   const session=(await call(o,'post','/api/jadwal',{nama:'Sesi FIFO',tanggal:B.today(),mulai:String(hour).padStart(2,'0')+':00',selesai:String(hour+1).padStart(2,'0')+':00',coachId,jenisKelas:child.kelompok,atletIds:[child.id],lokasi:'Hotel Grand Wahid'},201)).data;
+   const entry=(await call(coach,'post','/api/session-entry',{jadwalId:session.id,atletId:child.id,tanggal:B.today(),status,noted:'Latihan terjadwal.'})).data;
+   assert.equal(entry.paketId,i===0?old.id:paid.id);
+   if(i===0){
+    const settlement={id:old.id,atletId:child.id,requestId:'fifo-'+mode+'-settle',status:'Lunas',dibayarPada:B.today()};
+    await call(o,'post','/api/owner/payment',settlement);await call(o,'post','/api/owner/payment',settlement);
+    assert.equal((await dashboard()).latihan.sisaPertemuan,4);
+   }
+  }
+  await app.locals.maintain();
+  const end=(await call(o,'get','/api/pembayaran')).filter(p=>p.atletId===child.id);
+  assert.equal(end.length,2);assert.equal(end.find(p=>p.id===paid.id).berlakuSampai,purchase.berakhir);
+  assert.equal((await dashboard()).latihan.sisaPertemuan,3);
+ }
  await db.close();console.log('PASS renewal authorization, history preservation, dates, quota, retry, duplicate protection and private notification deduplication');
 })().catch(e=>{console.error(e);process.exit(1);});

@@ -18,7 +18,7 @@ function prestasi(packs,first,hasAttendance=false,pending=false,today=B.today())
 }
 function nonprestasi(packs,today=B.today()){
  const bills=packs.filter(p=>!p.dibatalkan).slice().sort((a,b)=>String(b.tanggal).localeCompare(String(a.tanggal))||Number(b.id)-Number(a.id));
- const active=bills.find(p=>p.statusMasaBerlaku==='Aktif');
+ const active=bills.filter(p=>p.statusMasaBerlaku==='Aktif').sort(B.oldestPackageFirst)[0];
  const prepaid=bills.find(p=>p.status==='Lunas'&&p.tanggal>today&&p.berlakuSampai>=p.tanggal);
  const selected=active||prepaid;
  const unpaid=bills.filter(p=>p.status==='Belum Lunas');

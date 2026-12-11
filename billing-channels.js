@@ -15,7 +15,7 @@ async function enqueue(db,packs){
   const a=(await db.query("SELECT data FROM data_klub WHERE jenis='atlet' AND id=$1",[p.atletId])).rows[0]?.data;if(a?.status!=='Aktif')continue;
   // Initial invoices and renewal notices share the same payment identity.
   const notices=(await db.query('SELECT data FROM brtm_billing_notices WHERE athlete_id=$1',[p.atletId])).rows;
-  if(!notices.some(n=>String(n.data.paymentId||n.data.id)===String(p.id)||p.periode&&n.data.periode===p.periode&&!n.data.sppSuperseded)){
+  if(!notices.some(n=>String(n.data.paymentId||n.data.id)===String(p.id)||p.jenisKelas==='Prestasi Class'&&n.data.jenisKelas==='Prestasi Class'&&p.periode&&n.data.periode===p.periode&&!n.data.sppSuperseded)){
    const r=(await db.query('INSERT INTO brtm_billing_notices(athlete_id,event_key,data) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING id',[p.atletId,'billing-invoice:'+p.id,JSON.stringify({...p,paymentId:p.id,provisional:true})])).rows[0];
    if(r)await N.enqueue(db,p.atletId,'invoice:'+r.id,'Invoice pembayaran BRTM',require('./billing-reminders').message(p)+'\nRincian dan PDF tersedia di BRTM SWIM.');
   }

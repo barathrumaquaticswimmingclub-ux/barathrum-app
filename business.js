@@ -80,15 +80,19 @@ function price(input, athlete) {
     jenisDiskon: wantsDiscount ? 'Diskon Sekolah' : 'Tidak Ada Diskon'
   };
 }
+function oldestPackageFirst(a,b) {
+  return String(a.tanggal).localeCompare(String(b.tanggal)) || Number(a.id)-Number(b.id);
+}
 function packageView(item, attendanceCount = 0) {
   const jenisKelas = canonical(item.jenisKelas);
   const total = item.totalPertemuan ?? CLASSES[jenisKelas]?.sesi ?? null;
   const pemakaianAwal = item.pemakaianAwal ?? (Number.isInteger(item.sisaPertemuan) && total !== null ? Math.max(0, total - item.sisaPertemuan) : 0);
   const used = pemakaianAwal + attendanceCount;
-  const end = item.pengecualian?.berlakuSampai > item.tanggalBerakhir ? item.pengecualian.berlakuSampai : item.tanggalBerakhir;
+  const baseEnd=item.tanggalBerakhir || (CLASSES[jenisKelas]?.sesi&&validDate(item.tanggal)?addMonth(item.tanggal):null);
+  const end = item.pengecualian?.berlakuSampai > (baseEnd||'') ? item.pengecualian.berlakuSampai : baseEnd;
   const sisa = total === null ? null : Math.max(0, total - used);
-  const statusMasaBerlaku = !end ? 'Perlu diperiksa' : end < today() ? 'Kedaluwarsa' : item.tanggal > today() ? 'Belum mulai' : sisa === 0 ? 'Habis' : 'Aktif';
-  return { ...item, jenisKelas, totalPertemuan: total, pemakaianAwal, terpakai: used, sisaPertemuan: sisa, berlakuSampai: end, statusMasaBerlaku: jenisKelas!=='Prestasi Class'&&item.statusManual&&['Aktif','Kedaluwarsa'].includes(item.statusManual)?item.statusManual:statusMasaBerlaku, totalTagihan: Number(item.totalTagihan ?? item.jumlah ?? 0) };
+  const statusMasaBerlaku = !end ? 'Perlu diperiksa' : end < module.exports.today() ? 'Kedaluwarsa' : item.tanggal > module.exports.today() ? 'Belum mulai' : sisa === 0 ? 'Habis' : 'Aktif';
+  return { ...item, jenisKelas, totalPertemuan: total, pemakaianAwal, terpakai: used, sisaPertemuan: sisa, berlakuSampai: end, statusMasaBerlaku: jenisKelas!=='Prestasi Class'&&item.statusManual==='Kedaluwarsa'?item.statusManual:statusMasaBerlaku, totalTagihan: Number(item.totalTagihan ?? item.jumlah ?? 0) };
 }
 function cashReceived(p,month=''){if(p.dibatalkan)return 0;if(month){if(p.penerimaanPerBulan)return Number(p.penerimaanPerBulan[month]||0);if(!(p.dibayarPada||p.tanggal)?.startsWith(month))return 0;}return Number(p.penerimaanTunai??(p.status==='Lunas'?p.totalTagihan??p.jumlah??0:0));}
 // A period uses the first payment day; payment tolerance ends on the last day of its start month.
@@ -118,4 +122,4 @@ function prestasiNextDue(packs,first,now=module.exports.today()){
  while(packs.some(p=>p.periode===month&&p.status==='Lunas'&&!p.sppTidakDitagih))month=addMonth(month+'-01').slice(0,7);
  return prestasiDue(month);
 }
-module.exports = { validateAge, validateCapacity, cashReceived, CLASSES, canonical, today, time, validDate, addMonth, monthEnd, addDays, discountSchool, price, packageView, prestasiDue, prestasiNextDue, prestasiPeriod, prestasiCycle, prestasiView };
+module.exports = { oldestPackageFirst, validateAge, validateCapacity, cashReceived, CLASSES, canonical, today, time, validDate, addMonth, monthEnd, addDays, discountSchool, price, packageView, prestasiDue, prestasiNextDue, prestasiPeriod, prestasiCycle, prestasiView };

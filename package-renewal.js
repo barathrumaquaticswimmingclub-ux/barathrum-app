@@ -12,6 +12,7 @@ function mount(app,{owner,wrap,transaction,record,rows,validate,save,payments}){
  }));
  app.post('/api/owner/package/:id/renew',owner,wrap(async(req,res)=>{
   const data=await transaction(async db=>{
+   await db.query('SELECT id FROM brtm_install WHERE id=1 FOR UPDATE');
    const old=await record(db,'pembayaran',req.params.id,true);
    if(B.canonical(old.jenisKelas)==='Prestasi Class')throw fail(400,'Khusus paket pertemuan');
    if(!/^[-\w]{10,80}$/.test(req.body.requestId||''))throw fail(400,'Kode perpanjangan tidak valid');
@@ -46,47 +47,91 @@ async function syncLegacyQuota(db,{rows,payments,save}){
   await save(db,{id:null,username:'sistem-kuota'},'pembayaran',{...p,totalPertemuan:standard,pemakaianAwal,quotaSyncVersion:1},p);
  }
 }
-async function renewExhausted(db,{rows,payments,save,renewalDate=B.today(),athleteId=null}){
- await syncLegacyQuota(db,{rows,payments,save});
- const all=await payments(db),athletes=(await rows(db,'atlet')).filter(a=>a.status==='Aktif'&&!a.mergedInto&&(!athleteId||String(a.id)===String(athleteId)));
- for(const a of athletes){
-  if(B.canonical(a.kelompok)==='Prestasi Class')continue;
-  const related=all.filter(p=>String(p.atletId)===String(a.id)&&B.canonical(p.jenisKelas)===B.canonical(a.kelompok)&&!p.dibatalkan).sort((x,y)=>y.tanggal.localeCompare(x.tanggal)||Number(y.id)-Number(x.id));
-  const old=related[0];
-  if(!old||old.sisaPertemuan!==0||old.tanggal>renewalDate||old.statusManual==='Kedaluwarsa'||!['Lunas','Belum Lunas'].includes(old.status)||related.some(p=>p.renewalFrom===old.id))continue;
-  const terms=B.price({tanggal:renewalDate,status:'Belum Lunas',paketKhusus:true,rincianOwner:true,kuotaKhusus:nextQuota(old),biayaKhusus:old.jumlah,potonganDiskon:old.potonganDiskon||0,biayaPendaftaran:0,alasanKhusus:'Perpanjangan otomatis karena kuota habis'},a);
-  const p=await save(db,{id:null,username:'sistem-paket'},'pembayaran',{...terms,atletId:a.id,namaAtlet:a.nama,renewalFrom:old.id,renewalRequestId:'automatic:'+old.id,automaticRenewal:true,quotaSyncVersion:1,catatan:old.catatan||'',pemakaianAwal:0},null);
-  all.push(B.packageView(p));
-  const key='paket-otomatis:'+p.id;
-  const notice=(await db.query('INSERT INTO brtm_billing_notices(athlete_id,event_key,data) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING id',[a.id,key,JSON.stringify({...p,provisional:true})])).rows[0];
-  if(notice)await N.enqueue(db,a.id,'invoice:'+notice.id,'Paket baru — Belum Lunas',`Ayah/Bunda, kuota ${a.nama} sebelumnya telah habis. Paket baru ${p.totalPertemuan} pertemuan sudah tersedia dengan tagihan Rp${p.totalTagihan.toLocaleString('id-ID')}, berstatus Belum Lunas. Invoice tersedia di aplikasi. Pembayaran hanya melunasi tagihan ini dan tidak menambah kuota lagi.`);
- }
+function canTrain(p,date){
+ return !p.dibatalkan&&['Lunas','Belum Lunas'].includes(p.status)&&p.statusManual!=='Kedaluwarsa'&&p.tanggal<=date&&p.berlakuSampai>=date&&p.sisaPertemuan>0;
 }
-// A late entry must use the session date, never the day the coach opens the form.
-async function ensureAttendancePackage(db,h,athlete,date){
- if(athlete.status!=='Aktif'||B.canonical(athlete.kelompok)==='Prestasi Class'||!B.validDate(date)||date>B.today())return;
- const packs=(await h.payments(db,true)).filter(p=>String(p.atletId)===String(athlete.id)&&B.canonical(p.jenisKelas)===B.canonical(athlete.kelompok));
- if(packs.some(p=>['Lunas','Belum Lunas'].includes(p.status)&&p.statusManual!=='Kedaluwarsa'&&p.tanggal<=date&&p.berlakuSampai>=date&&p.sisaPertemuan>0))return;
- const attendance=await h.rows(db,'absensi');
- const old=packs.filter(p=>p.tanggal<=date&&p.sisaPertemuan===0&&p.statusManual!=='Kedaluwarsa'&&['Lunas','Belum Lunas'].includes(p.status)&&Number(p.pemakaianAwal||0)+attendance.filter(a=>String(a.paketId)===String(p.id)&&['Hadir','Alpa'].includes(a.status)&&a.tanggal<=date).length>=p.totalPertemuan).sort((a,b)=>b.tanggal.localeCompare(a.tanggal)||Number(b.id)-Number(a.id))[0];
- if(!old)return;
- const successor=packs.find(p=>String(p.renewalFrom)===String(old.id));
- if(successor){
-  // Preserve the agreed end date, invoice amount and all usage/payment history.
-  if(successor.automaticRenewal&&successor.status==='Belum Lunas'&&successor.statusManual!=='Kedaluwarsa'&&successor.tanggal>date&&successor.sisaPertemuan>0){
-   const raw=(await h.rows(db,'pembayaran')).find(p=>p.id===successor.id);
-   await h.save(db,{id:null,username:'sistem-paket'},'pembayaran',{...raw,tanggal:date,lateAttendanceStart:raw.lateAttendanceStart||raw.tanggal},raw);
-   return true;
-  }
-  return;
- }
- // Do not insert a package into the middle of a manually arranged payment chain.
- if(packs.some(p=>p.tanggal>old.tanggal&&p.id!==old.id))return;
- await renewExhausted(db,{...h,renewalDate:date,athleteId:athlete.id});
+function classPacks(all,athlete){
+ return all.filter(p=>String(p.atletId)===String(athlete.id)&&B.canonical(p.jenisKelas)===B.canonical(athlete.kelompok)&&!p.dibatalkan).sort(B.oldestPackageFirst);
+}
+async function issuePackage(db,h,athlete,old,date,reason){
+ const input={tanggal:date,status:'Belum Lunas'};
+ if(old)Object.assign(input,{
+  paketKhusus:true,rincianOwner:true,kuotaKhusus:nextQuota(old),
+  biayaKhusus:old.jumlah??B.CLASSES[B.canonical(athlete.kelompok)].tarif,
+  potonganDiskon:old.potonganDiskon||0,biayaPendaftaran:0,alasanKhusus:reason
+ });
+ const terms=B.price(input,athlete);
+ const data={...terms,atletId:athlete.id,namaAtlet:athlete.nama,automaticRenewal:true,quotaSyncVersion:1,catatan:old?.catatan||'',pemakaianAwal:0};
+ if(old)Object.assign(data,{renewalFrom:old.id,renewalRequestId:'automatic:'+old.id});
+ const p=await h.save(db,{id:null,username:'sistem-paket'},'pembayaran',data,null);
+ const notice=(await db.query('INSERT INTO brtm_billing_notices(athlete_id,event_key,data) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING id',[athlete.id,'paket-otomatis:'+p.id,JSON.stringify({...p,provisional:true})])).rows[0];
+ if(notice)await N.enqueue(db,athlete.id,'invoice:'+notice.id,'Paket baru — Belum Lunas',`Ayah/Bunda, ${reason} untuk ${athlete.nama}. Paket ${p.totalPertemuan} pertemuan tersedia dengan tagihan Rp${p.totalTagihan.toLocaleString('id-ID')}, berstatus Belum Lunas. Pelunasan mempertahankan sisa kuota.`);
  return true;
 }
+async function continuePackage(db,h,athlete,packs,date,{first=false,historicalUsage=null}={}){
+ if(packs.some(p=>canTrain(p,date)))return false;
+ if(!packs.length)return first&&issuePackage(db,h,athlete,null,date,'Paket latihan pertama');
+ const old=packs.filter(p=>p.tanggal<=date).at(-1);
+ if(!old||!['Lunas','Belum Lunas'].includes(old.status)||!B.validDate(old.berlakuSampai))return false;
+ const expired=old.berlakuSampai<date||old.statusManual==='Kedaluwarsa';
+ if(!expired&&(old.sisaPertemuan>0||(historicalUsage&&Number(old.pemakaianAwal||0)+(historicalUsage.get(old.id)||0)<old.totalPertemuan)))return false;
+
+ // Use an already purchased successor once the prior balance runs out. Keep its
+ // original end and payment date, including when a late attendance is entered.
+ const next=packs.find(p=>p.tanggal>date);
+ if(next){
+  if(!next.sisaPertemuan||next.statusManual==='Kedaluwarsa')return false;
+  const prepaid=next.status==='Lunas'&&(next.dibayarPada||next.dibuatPada?.slice(0,10)||next.tanggal)<=date;
+  const unpaidSuccessor=next.status==='Belum Lunas'&&(String(next.renewalFrom)===String(old.id)||next.tanggal===B.addDays(old.berlakuSampai,1));
+  if(!prepaid&&!unpaidSuccessor)return false;
+  const raw=await h.record(db,'pembayaran',next.id,true);
+  await h.save(db,{id:null,username:'sistem-paket'},'pembayaran',{...raw,tanggal:date,periode:date.slice(0,7),...(prepaid?{dibayarPada:raw.dibayarPada||raw.tanggal}:{}),lateAttendanceStart:raw.lateAttendanceStart||raw.tanggal},raw);
+  return true;
+ }
+ if(packs.some(p=>String(p.renewalFrom)===String(old.id)))return false;
+ return issuePackage(db,h,athlete,old,date,expired?'Masa berlaku paket berakhir':'Kuota paket sebelumnya habis');
+}
+async function linkLegacyPackages(db,h,packs,athletes){
+ const normalize=name=>String(name||'').trim().toLocaleLowerCase('id');
+ for(const p of packs.filter(p=>!p.atletId&&p.namaAtlet&&B.CLASSES[B.canonical(p.jenisKelas)]?.sesi)){
+  const owners=athletes.filter(a=>!a.mergedInto&&[a.nama,...(a.nameAliases||[])].some(name=>normalize(name)===normalize(p.namaAtlet)));
+  if(owners.length!==1)continue;
+  const raw=await h.record(db,'pembayaran',p.id,true);
+  await h.save(db,{id:null,username:'sistem-paket'},'pembayaran',{...raw,atletId:owners[0].id},raw);
+  p.atletId=owners[0].id;
+ }
+}
+async function renewExhausted(db,h){
+ await syncLegacyQuota(db,h);
+ const packs=await h.payments(db),athletes=await h.rows(db,'atlet'),date=B.today();
+ await linkLegacyPackages(db,h,packs,athletes);
+ const report={active:0,usable:0,continued:0,withoutPackage:0,futureOnly:0,needsReview:0};
+ for(const a of athletes){
+  if(a.status!=='Aktif'||a.mergedInto||!B.CLASSES[B.canonical(a.kelompok)]?.sesi)continue;
+  const own=classPacks(packs,a);
+  report.active++;
+  if(own.some(p=>canTrain(p,date)))report.usable++;
+  else if(await continuePackage(db,h,a,own,date))report.continued++;
+  else if(!own.length)report.withoutPackage++;
+  else if(own.every(p=>p.tanggal>date))report.futureOnly++;
+  else report.needsReview++;
+ }
+ return report;
+}
+async function ensureAttendancePackage(db,h,athlete,date,first=false){
+ if(athlete.status!=='Aktif'||athlete.mergedInto||!B.CLASSES[B.canonical(athlete.kelompok)]?.sesi||!B.validDate(date)||date>B.today())return false;
+ const all=await h.payments(db,true);
+ if(all.some(p=>!p.atletId&&p.namaAtlet))await linkLegacyPackages(db,h,all,await h.rows(db,'atlet'));
+ const packs=classPacks(all,athlete);
+ let historicalUsage=null;
+ if(date<B.today()&&!packs.some(p=>canTrain(p,date))){
+  historicalUsage=new Map();
+  for(const a of await h.rows(db,'absensi'))if(a.tanggal<=date&&['Hadir','Alpa'].includes(a.status))historicalUsage.set(a.paketId,(historicalUsage.get(a.paketId)||0)+1);
+ }
+ return continuePackage(db,h,athlete,packs,date,{first,historicalUsage});
+}
 async function recoverLatePackages(db,h){
- const packs=await h.payments(db),candidates=new Set(packs.filter(p=>p.sisaPertemuan===0&&p.statusManual!=='Kedaluwarsa').map(p=>String(p.atletId)));
+ const packs=await h.payments(db),candidates=new Set(packs.filter(p=>p.sisaPertemuan===0||p.berlakuSampai<B.today()).map(p=>String(p.atletId)));
  const athletes=(await h.rows(db,'atlet')).filter(a=>candidates.has(String(a.id))),attendance=await h.rows(db,'absensi');
  const repaired=[];
  const cutoff=B.addDays(B.today(),-7);
@@ -94,9 +139,10 @@ async function recoverLatePackages(db,h){
  for(const session of sessions)for(const aid of session.atletIds||[]){
   if(attendance.some(a=>String(a.jadwalId)===String(session.id)&&String(a.atletId)===String(aid)))continue;
   const athlete=athletes.find(a=>String(a.id)===String(aid));
+  if(athlete&&classPacks(packs,athlete).some(p=>canTrain(p,session.tanggal)))continue;
   if(athlete&&B.canonical(session.jenisKelas)===B.canonical(athlete.kelompok)&&await ensureAttendancePackage(db,h,athlete,session.tanggal))repaired.push({athleteId:String(aid),date:session.tanggal});
  }
  if(repaired.length)console.log('Late attendance package recovery:',JSON.stringify(repaired));
  return repaired;
 }
-module.exports={mount,renewExhausted,nextQuota,ensureAttendancePackage,recoverLatePackages};
+module.exports={mount,renewExhausted,nextQuota,ensureAttendancePackage,recoverLatePackages,canTrain};

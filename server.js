@@ -154,7 +154,7 @@ function createApp({ pool, setupHash = process.env.BRTM_SETUP_HASH || require('.
       if(athlete.status!=='Aktif')await save(db,user,'atlet',{...athlete,status:'Aktif'},athlete);
       await require('./workflow').materialize(db,{rows,save},user,35,false);
     }
-    if(kind!=='pembayaran'||B.canonical(out.jenisKelas)!=='Prestasi Class')await N.afterSave(db,kind,out,previous); await require('./community').afterSave(db,kind,out); if(kind==='absensi'&&['Hadir','Alpa'].includes(out.status))await require('./package-renewal').renewExhausted(db,{rows,payments,save}); return kind==='pembayaran'&&B.canonical(out.jenisKelas)==='Prestasi Class'?record(db,kind,out.id):out;
+    if(kind!=='pembayaran'||B.canonical(out.jenisKelas)!=='Prestasi Class')await N.afterSave(db,kind,out,previous); await require('./community').afterSave(db,kind,out); if(kind==='absensi'&&['Hadir','Alpa'].includes(out.status))await require('./package-renewal').ensureAttendancePackage(db,{rows,record,payments,save},await record(db,'atlet',out.atletId),B.today()); return kind==='pembayaran'&&B.canonical(out.jenisKelas)==='Prestasi Class'?record(db,kind,out.id):out;
   }
   function setCookie(res, token, maxAge = 7 * 86400) { res.setHeader('Set-Cookie', `brtm_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secureCookies ? '; Secure' : ''}`); }
   app.get('/health', wrap(async (req, res) => { await pool.query('SELECT 1'); res.json({ status: 'ok', database: 'ok', version: APP_VERSION }); }));
@@ -258,10 +258,12 @@ function createApp({ pool, setupHash = process.env.BRTM_SETUP_HASH || require('.
     const allowed = await accessible(req); const list = (await rows(pool, 'atlet')).filter(a => !a.mergedInto&&(!allowed || allowed.has(a.id))); const packs = await payments();const attendance=await rows(pool,'absensi'),schedules=await rows(pool,'jadwal'),sppStates=await SPP.summaries(pool);
     return list.map(a => {
       const related = packs.filter(p => athleteLink(p, a)).sort((x, y) => String(y.tanggal).localeCompare(String(x.tanggal)) || Number(y.id) - Number(x.id));
-      const active = related.find(p => p.statusMasaBerlaku === 'Aktif'); const latest = active || related[0];
+      const currentClass=related.filter(p=>B.canonical(p.jenisKelas)===B.canonical(a.kelompok));
+      const active=currentClass.filter(p=>p.statusMasaBerlaku==='Aktif').sort(B.oldestPackageFirst)[0],latest=active||currentClass[0];
       const isPrestasi = B.canonical(a.kelompok) === 'Prestasi Class';
       const cycleMonth=B.prestasiPeriod(B.today(),related.find(p=>p.tanggalPembayaranPertama)?.tanggalPembayaranPertama);
-      const op = isPrestasi ? { statusPaket: 'Bulanan', sisaPertemuan: null, berlakuSampai: B.monthEnd(B.today()) } : { statusPaket: latest ? latest.statusMasaBerlaku : 'Belum ada paket', sisaPertemuan: latest?.sisaPertemuan ?? null, berlakuSampai: latest?.berlakuSampai || '' };
+      const balance=isPrestasi?null:require('./parent-package-summary').summary(currentClass,a.kelompok);
+      const op = isPrestasi ? { statusPaket: 'Bulanan', sisaPertemuan: null, berlakuSampai: B.monthEnd(B.today()) } : { statusPaket: latest ? latest.statusMasaBerlaku : 'Belum ada paket', sisaPertemuan: balance.sisaPertemuan, berlakuSampai: balance.berlakuSampai || '' };
       const presentMonth=attendance.some(r=>r.atletId===a.id&&r.status==='Hadir'&&B.prestasiPeriod(r.tanggal,related.find(p=>p.tanggalPembayaranPertama)?.tanggalPembayaranPertama)===cycleMonth&&B.canonical(r.jenisKelas||schedules.find(s=>s.id===r.jadwalId)?.jenisKelas||a.kelompok)==='Prestasi Class');
       const finance = { ...(isPrestasi?require('./athlete-payment-status').prestasi(related,related.find(p=>p.tanggalPembayaranPertama)?.tanggalPembayaranPertama,presentMonth,sppStates[a.id]?.sppMenungguOwner):{}), ...(!isPrestasi?require('./athlete-payment-status').nonprestasi(related):{}), jatuhTempo: isPrestasi ? B.prestasiNextDue(related,related.find(p=>p.tanggalPembayaranPertama)?.tanggalPembayaranPertama,B.today())||'' : latest?.berlakuSampai || '', paketId: active?.id || '' };
       if (req.user.role === 'owner') return { ...a, memberId:a.memberId, kelompok: B.canonical(a.kelompok), ...op, ...finance, ...(sppStates[a.id]||{saldoKredit:0,sppMenungguOwner:false}), foto:'/api/atlet/'+a.id+'/foto' };
@@ -378,7 +380,8 @@ function createApp({ pool, setupHash = process.env.BRTM_SETUP_HASH || require('.
       if(input.paymentRequestId!==undefined&&!/^[-\w]{10,80}$/.test(input.paymentRequestId))throw fail(400,'Kode pembayaran tidak valid');
       delete out.sppPaymentRequestId;if(input.paymentRequestId)out.sppPaymentRequestId=input.paymentRequestId;
       try { Object.assign(out, B.price(input, athlete)); } catch (e) { throw fail(400, e.message); }
-      if (out.jenisKelas !== B.canonical(athlete.kelompok)) throw fail(400, 'Kelas pembayaran harus sama dengan kelas atlet');
+      const settlingExisting=old?.status==='Belum Lunas'&&out.status==='Lunas'&&old.atletId===out.atletId&&B.canonical(old.jenisKelas)===out.jenisKelas;
+      if (!settlingExisting && out.jenisKelas !== B.canonical(athlete.kelompok)) throw fail(400, 'Kelas pembayaran harus sama dengan kelas atlet');
       if(old?.sppDikelola&&(String(old.atletId)!==out.atletId||old.periode!==out.periode))throw fail(400,'Atlet dan bulan SPP otomatis tidak dapat diganti.');
       if(old?.sppDikelola&&old.status==='Lunas'&&out.status==='Belum Lunas'&&old.penerimaanTunai>0&&(input.catatan===old.catatan||!input.catatan||input.catatan.trim().length<8))throw fail(400,'Tuliskan alasan baru untuk koreksi pembayaran minimal 8 karakter.');
       if(old?.status==='Lunas'&&out.status==='Belum Lunas'&&(!input.catatan||input.catatan===old.catatan||input.catatan.trim().length<8))throw fail(400,'Isi alasan koreksi pembayaran minimal 8 karakter.');
@@ -392,7 +395,8 @@ function createApp({ pool, setupHash = process.env.BRTM_SETUP_HASH || require('.
       if(previous && out.totalPertemuan!==null && out.totalPertemuan<previous.terpakai)throw fail(400,'Kuota tidak boleh lebih kecil dari pertemuan terpakai');
       out.pemakaianAwal = previous?.pemakaianAwal || 0; delete out.sisaPertemuan; if (old) out.pengecualian = old.pengecualian || null;
       const duplicate = packs.find(p => !p.dibatalkan && p.id !== old?.id && p.id !== old?.renewalFrom && (!old || p.renewalFrom !== old.id) && athleteLink(p, athlete) && (out.jenisKelas === 'Prestasi Class' ? p.jenisKelas === 'Prestasi Class' && p.periode === out.periode : p.tanggal === out.tanggal && p.jenisKelas === out.jenisKelas));
-      if (duplicate) throw fail(409, 'Tagihan atlet untuk tanggal/periode ini sudah ada. Edit tagihan tersebut.');
+      const sameSessionPackage=out.jenisKelas!=='Prestasi Class'&&((old&&old.atletId===out.atletId&&B.canonical(old.jenisKelas)===out.jenisKelas&&old.tanggal===out.tanggal)||(!old&&req.path==='/api/owner/payment'&&input.purchaseNew===true));
+      if (duplicate&&!sameSessionPackage) throw fail(409, 'Tagihan atlet untuk tanggal/periode ini sudah ada. Edit tagihan tersebut.');
       out.catatan = text(input.catatan, 'Catatan pembayaran', false, 1000);out.dibayarWaktu=out.status==='Lunas'?(old?.status==='Lunas'?old.dibayarWaktu||null:new Date().toISOString()):null; out.dibayarPada = out.status === 'Lunas' ? old?.status === 'Lunas' ? old.dibayarPada || old.tanggal : B.today() : null; return out;
     }
     if (['absensi','perkembangan','catatanwaktu'].includes(kind)) {
@@ -425,9 +429,9 @@ function createApp({ pool, setupHash = process.env.BRTM_SETUP_HASH || require('.
       if (kind === 'perkembangan') { for (const k of ['teknik','fisik','attitude']) out[k] = text(input[k], k, false, 1000);if(user.role==='coach'&&!require('./coach').content(out))throw fail(400,'Noted untuk orang tua tidak boleh kosong');return out; }
       if (!['Hadir','Izin','Sakit','Alpa'].includes(input.status)) throw fail(400, 'Pilih status kehadiran'); out.status = input.status; out.paketId = null;
       if (['Hadir','Alpa'].includes(out.status) && B.canonical(athlete.kelompok) !== 'Prestasi Class') {
-        if(!['Hadir','Alpa'].includes(old?.status))await require('./package-renewal').ensureAttendancePackage(db,{rows,payments,save},athlete,out.tanggal);
-        const packs = (await payments(db, true)).filter(p => athleteLink(p, athlete) && p.jenisKelas === B.canonical(athlete.kelompok) && ['Lunas','Belum Lunas'].includes(p.status) && (p.statusManual!=='Kedaluwarsa'||old?.paketId===p.id) && p.tanggal <= out.tanggal && p.berlakuSampai >= out.tanggal && (p.sisaPertemuan > 0 || (['Hadir','Alpa'].includes(old?.status) && old.paketId === p.id))).sort((a,b) => a.berlakuSampai.localeCompare(b.berlakuSampai));
-        if (!packs.length) throw fail(400, 'Tidak ada paket dengan sisa pertemuan pada tanggal sesi. Hubungi Owner untuk mencatat paket berikutnya.'); out.paketId = packs[0].id;
+        if(!['Hadir','Alpa'].includes(old?.status))await require('./package-renewal').ensureAttendancePackage(db,{rows,record,payments,save},athlete,out.tanggal,true);
+        const packs = (await payments(db, true)).filter(p => athleteLink(p, athlete) && p.jenisKelas === B.canonical(athlete.kelompok) && ['Lunas','Belum Lunas'].includes(p.status) && (p.statusManual!=='Kedaluwarsa'||old?.paketId===p.id) && p.tanggal <= out.tanggal && p.berlakuSampai >= out.tanggal && (p.sisaPertemuan > 0 || (['Hadir','Alpa'].includes(old?.status) && old.paketId === p.id))).sort(B.oldestPackageFirst);
+        if (!packs.length) throw fail(400, 'Tidak ada paket dengan sisa pertemuan pada tanggal sesi. Hubungi Owner untuk mencatat paket berikutnya.'); out.paketId = packs.find(p=>p.id===old?.paketId)?.id||packs[0].id;
       } return out;
     }
     if (kind === 'program') {
@@ -515,7 +519,7 @@ function createApp({ pool, setupHash = process.env.BRTM_SETUP_HASH || require('.
     return scheduleSync;
   }
   app.locals.rosterAudit=()=>transaction(c=>require('./roster-audit').inspect(c,{rows,payments}));
-  app.locals.maintain=()=>transaction(async c=>{await c.query('SELECT id FROM brtm_install WHERE id=1 FOR UPDATE');await require('./registration-email').sync(c);await require('./package-renewal').renewExhausted(c,{rows,payments,save});await require('./workflow').materialize(c,{rows,save});await require('./package-renewal').recoverLatePackages(c,{rows,payments,save});await require('./workflow').billing(c,await payments(c));await require('./billing-channels').enqueue(c,await payments(c));});
+  app.locals.maintain=()=>transaction(async c=>{await c.query('SELECT id FROM brtm_install WHERE id=1 FOR UPDATE');await require('./registration-email').sync(c);const coverage=await require('./package-renewal').renewExhausted(c,{rows,record,payments,save});await require('./workflow').materialize(c,{rows,save});await require('./package-renewal').recoverLatePackages(c,{rows,record,payments,save});await require('./workflow').billing(c,await payments(c));await require('./billing-channels').enqueue(c,await payments(c));return coverage;});
   return app;
 }
 if (require.main === module) {
@@ -526,7 +530,8 @@ if (require.main === module) {
     let proofArchiving=false;
     const proofTimer=setInterval(async()=>{if(proofArchiving)return;proofArchiving=true;try{await app.locals.archiveWhatsAppProofs();await app.locals.deliverBillingEmails();}catch{console.warn('BRTM incoming proof/email worker pending');}finally{proofArchiving=false;}},30000);proofTimer.unref();
     const stopNotifications=N.startWorker(pool,async()=>{
-      await app.locals.maintain();
+      const coverage=await app.locals.maintain();
+      if(!rosterAudited||coverage.continued||coverage.needsReview)console.log('BRTM package coverage',JSON.stringify(coverage));
       if(!rosterAudited){require('./roster-audit').log(await app.locals.rosterAudit());rosterAudited=true;}
       const list=(await pool.query("SELECT id,data FROM data_klub WHERE jenis='pembayaran'")).rows;
       const counts=(await pool.query("SELECT data->>'paketId' AS paket, COUNT(*) AS jumlah FROM data_klub WHERE jenis='absensi' AND data->>'status' IN ('Hadir','Alpa') GROUP BY data->>'paketId'")).rows;

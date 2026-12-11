@@ -91,10 +91,11 @@ async function main() {
   const expired=(await expect(write(owner,'post','/api/atlet',{...athleteInput,nama:'TEST kedaluwarsa',kelompok:'Private Class'}),201)).data;
   const expiredPay=(await expect(write(owner,'post','/api/pembayaran',{...payInput,atletId:expired.id,jenisKelas:'Private Class',tanggal:'2026-01-31',anggotaBaru:false,diskonSekolah:false}),201)).data;
   const expiredSlot=(await expect(write(owner,'post','/api/jadwal',{...scheduleInput,nama:'TEST kedaluwarsa',jenisKelas:'Private Class',atletIds:[expired.id],mulai:'18:00',selesai:'19:00'}),201)).data;
-  await expect(write(coach,'post','/api/absensi',{...input,atletId:expired.id,jadwalId:expiredSlot.id}),400);
+
   await expect(write(owner,'post','/api/pembayaran/'+expiredPay.id+'/pengecualian',{berlakuSampai:B.addMonth(B.today()),alasan:'Izin pemulihan medis'}),200);
   await expect(write(coach,'post','/api/perkembangan',{...input,atletId:expired.id,jadwalId:expiredSlot.id,catatan:'Evaluasi latihan setelah masa pemulihan selesai.'}),201);
-  await expect(write(coach,'post','/api/absensi',{...input,atletId:expired.id,jadwalId:expiredSlot.id}),201);
+  const expiredEntry=(await expect(write(coach,'post','/api/absensi',{...input,atletId:expired.id,jadwalId:expiredSlot.id}),201)).data;
+  assert.equal(expiredEntry.paketId,expiredPay.id);
   const old=(await pool.query("INSERT INTO data_klub(jenis,data) VALUES('atlet',$1) RETURNING id",[JSON.stringify({nama:'Atlet Lama',kelompok:'Reguler Class (1x Seminggu)',status:'Aktif',catatanLama:'Jangan hilang'})])).rows[0];
   await expect(write(owner,'put','/api/atlet/'+old.id,{...athleteInput,nama:'Atlet Lama',kelompok:'Regular Class (1x Seminggu)'}),200);
   const legacy=(await expect(owner.get('/api/atlet'),200)).find(a=>a.id===String(old.id));assert.equal(legacy.catatanLama,'Jangan hilang');

@@ -31,9 +31,8 @@ async function reminders(pool, packs) {
       const overdue=(p.jatuhTempo||p.tanggal)<today;
       await enqueue(pool,a.id,`tagihan:${p.id}:${overdue?'lewat':'dekat'}`,'Pengingat pembayaran',`Halo, Bapak/Ibu orang tua ${a.data.nama}. SPP/paket ${p.jenisKelas} Rp${p.totalTagihan.toLocaleString('id-ID')} belum lunas. Jatuh tempo ${p.jatuhTempo||p.tanggal}. Mohon menghubungi admin BRTM untuk konfirmasi pembayaran. Terima kasih.`);
     }
-    const paid=related.filter(p=>p.status==='Lunas' && p.jenisKelas!=='Prestasi Class').sort((a,b)=>b.tanggal.localeCompare(a.tanggal)||Number(b.id)-Number(a.id));
-    const last=paid[0];
-    if(last && last.tanggal<=today && (last.sisaPertemuan<=1 || last.berlakuSampai<=soon)) await enqueue(pool,a.id,`perpanjang:${last.id}`,'Pengingat perpanjangan paket',`Paket Adik ${a.data.nama} memiliki sisa ${last.sisaPertemuan} pertemuan dan berlaku sampai ${last.berlakuSampai}. Silakan menghubungi admin untuk paket berikutnya.`);
+    const last=related.filter(p=>!p.dibatalkan&&p.jenisKelas!=='Prestasi Class'&&B.canonical(p.jenisKelas)===B.canonical(a.data.kelompok)).sort(B.oldestPackageFirst).at(-1);
+    if(last?.status==='Lunas' && last.tanggal<=today && (last.sisaPertemuan<=1 || last.berlakuSampai<=soon)) await enqueue(pool,a.id,`perpanjang:${last.id}`,'Pengingat perpanjangan paket',`Paket Adik ${a.data.nama} memiliki sisa ${last.sisaPertemuan} pertemuan dan berlaku sampai ${last.berlakuSampai}. Silakan menghubungi admin untuk paket berikutnya.`);
 
   }
 }
