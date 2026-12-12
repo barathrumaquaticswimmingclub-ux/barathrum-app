@@ -11,7 +11,9 @@ function mount(app,{owner,wrap,transaction,rows,audit}){
   if(!deleting&&(!/^[1-9]\d{0,14}$/.test(String(d.staffId||''))||!B.validDate(d.tanggal)||d.tanggal>B.today()||!validTime(d.mulai)||!validTime(d.selesai)||d.selesai<=d.mulai||!states.includes(d.status)))throw fail(400,'Isi pelatih, tanggal, jam, dan status yang valid');
   const kelas=String(d.kelas||'Latihan tambahan').trim(),catatan=String(d.catatan||'').trim();
   if(!deleting&&(!kelas||kelas.length>200||catatan.length>1000))throw fail(400,'Kelas maksimal 200 karakter dan catatan maksimal 1000 karakter');
-  const hash=crypto.createHash('sha256').update(JSON.stringify({recordId:recordId||'',deleting,staffId:d.staffId,tanggal:d.tanggal,mulai:d.mulai,selesai:d.selesai,status:d.status,kelas,catatan,expectedRevision:d.expectedRevision})).digest('hex');
+  const lokasi=String(d.lokasi||'').trim();
+  if(lokasi.length>200)throw fail(400,'Lokasi terlalu panjang');
+  const hash=crypto.createHash('sha256').update(JSON.stringify({recordId:recordId||'',deleting,staffId:d.staffId,tanggal:d.tanggal,mulai:d.mulai,selesai:d.selesai,status:d.status,kelas,catatan,...(lokasi?{lokasi}:{}),expectedRevision:d.expectedRevision})).digest('hex');
   return transaction(async db=>{
    await db.query('SELECT id FROM brtm_install WHERE id=1 FOR UPDATE');
    const all=await rows(db,'absenstaf'),previous=all.find(r=>r.ownerRequestId===d.requestId);
@@ -28,7 +30,8 @@ function mount(app,{owner,wrap,transaction,rows,audit}){
     if(!staff)throw fail(400,'Pilih staf pelatih');
     const staffList=(await db.query('SELECT id,nama,role FROM brtm_users')).rows,staffId=require('./staff-attendance').person(staffList,staff);
     if(all.some(r=>!r.deleted&&r.id!==old?.id&&r.staffId===staffId&&r.tanggal===d.tanggal&&r.mulai<d.selesai&&r.selesai>d.mulai))throw fail(409,'Jam bertumpuk dengan absensi pelatih yang sudah ada. Edit catatan tersebut');
-    saved={...old,staffId,tanggal:d.tanggal,mulai:d.mulai,selesai:d.selesai,status:d.status,kelas,catatan,ownerManaged:true,origin:old?.origin||'owner',atletIds:old?.atletIds||[],replacementId:'',sourceId:old?.sourceId||'',payrollExclusions:[...(old?.payrollExclusions||[]),...(old?[interval(old)]:[])],reportedAt:old?.reportedAt||new Date().toISOString(),reportedBy:old?.reportedBy||String(req.user.id),reportedName:old?.reportedName||req.user.nama};
+    const sameInterval=old&&old.staffId===staffId&&old.tanggal===d.tanggal&&old.mulai===d.mulai&&old.selesai===d.selesai;
+    saved={...old,...(old?.checkInId?{originalStaffId:old.originalStaffId||old.staffId}:{}),lokasi:d.lokasi===undefined?(sameInterval?old.lokasi:''):lokasi,noTeachingReason:d.status==='Hadir menunggu murid'&&sameInterval?old.noTeachingReason:'',sourceIds:sameInterval?old.sourceIds:[],staffId,tanggal:d.tanggal,mulai:d.mulai,selesai:d.selesai,status:d.status,kelas,catatan,ownerManaged:true,origin:old?.origin||'owner',atletIds:old?.atletIds||[],replacementId:'',sourceId:sameInterval?old.sourceId||'':'',payrollExclusions:[...(old?.payrollExclusions||[]),...(old?[interval(old)]:[])],reportedAt:old?.reportedAt||new Date().toISOString(),reportedBy:old?.reportedBy||String(req.user.id),reportedName:old?.reportedName||req.user.nama};
    }
    delete saved.id;
    saved.revision=crypto.randomUUID();saved.ownerUpdatedAt=new Date().toISOString();saved.ownerUpdatedBy=String(req.user.id);saved.ownerRequestId=d.requestId;saved.ownerRequestHash=hash;

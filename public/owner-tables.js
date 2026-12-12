@@ -116,12 +116,39 @@ function renderAttendance(q,f){attendanceDay=attendanceDay||S.config.today;const
  $('records').innerHTML='<label for="attendanceStatusFilter">Filter status absensi</label><select id="attendanceStatusFilter" aria-label="Filter status absensi">'+[['','Semua status'],['Belum diisi','Belum diisi'],['Hadir','Hadir'],['Izin','Izin'],['Alpa','Alfa'],['Sakit','Sakit'],['Sudah diisi','Sudah diisi'],['Belum mulai','Belum mulai']].map(([value,label])=>'<option value="'+value+'"'+(f===value?' selected':'')+'>'+label+'</option>').join('')+'</select>'+grid(['No.','Tanggal','Nama atlet','Pelatih bertugas','Jam sesi','Status','Waktu input WIB','Tindakan'],list.map(({s,a,r},i)=>[i+1,esc(displayDate(s.tanggal)),esc(athleteLabel(a))+'<small>'+esc(a.kelompok)+'</small>',esc(a.kelompok==='Prestasi Class'?'Coach Adhi':s.pelatih),esc(s.jam),badge(r?.status==='Alpa'?'Alfa':r?.status||(s.tanggal>S.config.today||s.absensiWindow?.allowed===false?'Belum mulai':'Belum diisi')),esc(r?stamp(r.diperbaruiPada||r.dibuatPada):'—'),(s.tanggal>S.config.today||s.absensiWindow?.allowed===false?'<button type="button" class="secondary" disabled title="'+esc(s.absensiWindow?.message||'Sesi belum dimulai.')+'">Buka '+esc(s.mulai||'sesuai jadwal')+' WIB</button><small>'+esc(s.absensiWindow?.message||'Sesi belum dimulai.')+' Muat ulang jika sudah waktunya.</small>':btn('attendance',s.id+':'+a.id,'Edit'))]));
  $('attendanceStatusFilter').onchange=e=>{$('filter').value=e.target.value;renderList();};
 }
+let athleteScheduleDate='',athleteScheduleQuery='';
+function renderAthleteScheduleSearch(){
+ const host=$('records');
+ host.insertAdjacentHTML('beforeend','<section class="panel"><h3>Cari jadwal atlet</h3><label>Nama lengkap atau panggilan<input type="search" id="athleteScheduleName" value="'+esc(athleteScheduleQuery)+'"></label><label>Tanggal latihan<input type="date" id="athleteScheduleDate" value="'+esc(athleteScheduleDate||S.config.today)+'"></label><div id="athleteScheduleResults"></div></section>');
+ const results=$('athleteScheduleResults');
+ function draw(){
+  athleteScheduleDate=$('athleteScheduleDate').value;
+  athleteScheduleQuery=$('athleteScheduleName').value;
+  const q=athleteScheduleQuery.trim().toLocaleLowerCase('id'),found=[];
+  const sessions=(S.records.jadwal||[]).filter(s=>!s.regularFixedRetired&&s.tanggal===athleteScheduleDate).sort((a,b)=>String(a.mulai).localeCompare(String(b.mulai)));
+  for(const athlete of (S.records.atlet||[]).filter(a=>byName(a,q)).sort(activeFirst)){
+   const matches=sessions.filter(s=>s.atletIds?.map(String).includes(String(athlete.id)));
+   if(!matches.length&&(!q||athlete.status!=='Aktif'))continue;
+   const action=athlete.status==='Aktif'?'<button type="button" data-date-replacement="'+esc(athlete.id)+'">Atur pengganti di Grand Wahid</button>':'';
+   for(const session of matches.length?matches:[null])found.push([esc(athleteLabel(athlete)),session?esc(session.jam||session.mulai+'–'+session.selesai):'Belum terjadwal',esc(session?.lokasi||'—'),esc(session?.pelatih||'—'),esc(session?.statusSesi||'—'),action]);
+  }
+  results.innerHTML=found.length?grid(['Atlet','Jam','Kolam','Pelatih','Status','Tindakan'],found):'<p>Tidak ada jadwal yang cocok.</p>';
+ }
+ $('athleteScheduleName').oninput=draw;$('athleteScheduleDate').onchange=draw;
+ results.onclick=async e=>{
+  const button=e.target.closest('[data-date-replacement]');if(!button)return;
+  const athlete=S.records.atlet.find(a=>String(a.id)===button.dataset.dateReplacement);
+  try{await openReplacementSchedule(athlete,athleteScheduleDate||S.config.today);}catch(err){notice(err.message,true);}
+ };
+ draw();
+}
 function renderSchedule(q){const slots=S.workspace?.slots||[],staff=S.workspace?.staff||[],days=['','Senin','Selasa','Rabu','Kamis','Jumat','Sabtu'];
  $('sectionSummary').innerHTML='<p class="muted">Pilih tempat, tambahkan pelatih, lalu tekan jam untuk memasukkan atlet aktif. Pengaturan ini khusus Owner.</p>';
  $('records').innerHTML=['Hotel Grand Wahid','Kolam Renang Pondok Selfie','Prestasi'].map(place=>{if(place==='Prestasi')return '<section class="panel"><h3>Prestasi Class • Coach Adhi</h3>'+grid(['Hari','Jam','Tempat','Peserta','Tindakan'],slots.filter(s=>s.place==='Prestasi').map(s=>[days[s.weekday],s.start_time+'–'+s.end_time,s.start_time<'12:00'?'Kolam Renang Kalitaman':'Kolam Renang Pondok Selfie','Semua atlet Prestasi aktif',btn('schedule-slot',s.id,'Edit')]))+'</section>';const selected=slots.filter(s=>s.place===place),coaches=[...new Set(selected.map(s=>s.coach_id))];return `<section class="panel"><div class="panel-head"><h3>${place}</h3>${btn('schedule-coach',place,'＋ Tambah pelatih')}</div>`+coaches.map(id=>{const u=staff.find(u=>Number(u.id)===id);return `<details class="coach-schedule" data-view-key="${esc(place+':'+id)}"><summary>${esc(u?.nama||'Pelatih')}</summary>`+grid(['Hari','Jam','Kelas','Atlet','Tindakan'],selected.filter(s=>s.coach_id===id).map(s=>{const names=s.athlete_ids.map(id=>(S.records.atlet||[]).find(a=>a.id===String(id))).filter(Boolean).map(a=>a.nama+(a.namaPanggilan?' ('+a.namaPanggilan+')':'')).join(', ');return [days[s.weekday],s.start_time+'–'+s.end_time,esc(s.class_name||'Kosong'),esc(names||'Belum diisi'),btn('schedule-slot',s.id,'Edit')];}))+ '</details>';}).join('')+'</section>';}).join('');
  const schedules=(S.records.jadwal||[]).filter(s=>inPeriod(s.tanggal,schedulePeriod)&&(s.atletIds||[]).some(id=>{const a=(S.records.atlet||[]).find(a=>a.id===String(id));return a?.status==='Aktif'&&byName(a,q);})).sort((a,b)=>(a.tanggal+a.mulai).localeCompare(b.tanggal+b.mulai));
  $('records').innerHTML+='<h3>Ringkasan jadwal latihan</h3>'+periodControl('schedulePeriod',schedulePeriod)+'<p>'+esc(displayDate(periodBounds(schedulePeriod)[0]))+' – '+esc(displayDate(periodBounds(schedulePeriod)[1]))+' · '+schedules.length+' sesi · WIB · Minggu dimulai Senin</p>'+grid(['Tanggal','Jam','Tempat','Pelatih','Kelas / atlet','Status sesi','Tindakan'],schedules.map(s=>[esc(displayDate(s.tanggal)),esc(s.jam),esc(s.lokasi),esc(s.pelatih),esc(s.jenisKelas)+'<small>'+'<span '+(s.regularFlex?'data-regular-names="'+esc(s.id)+'"':'')+'>'+esc(regularScheduleNames(s))+'</span></small>',(s.regularFlex?'<span data-regular-status="'+esc(s.id)+'">':'')+badge(s.statusSesi==='Libur'?'Libur':s.regularFlex&&s.atletIds.length&&s.atletIds.every(id=>(S.records.absensi||[]).some(r=>r.jadwalId===s.id&&String(r.atletId)===String(id)))?'Nonaktif · selesai':'Terjadwal')+(s.regularFlex?'</span>':'')+(s.alasanLibur?'<small>'+esc(s.alasanLibur)+'</small>':''),`<button data-edit="${s.id}">Edit sesi</button>`]));
  $('schedulePeriod').onchange=e=>{schedulePeriod=e.target.value;renderList();};
+ renderAthleteScheduleSearch();
 }
 
 function selectedBill(a){return (S.records.pembayaran||[]).filter(p=>p.atletId===a.id&&p.status!=='Tidak Ditagih').sort((x,y)=>String(y.tanggal).localeCompare(String(x.tanggal))||Number(y.id)-Number(x.id)).find(p=>p.status==='Belum Lunas')||(S.records.pembayaran||[]).filter(p=>p.atletId===a.id&&p.status!=='Tidak Ditagih').sort((x,y)=>String(y.tanggal).localeCompare(String(x.tanggal))||Number(y.id)-Number(x.id))[0];}

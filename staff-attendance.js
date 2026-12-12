@@ -1,20 +1,30 @@
 'use strict';
 const B=require('./business'),R=require('./regular'),crypto=require('crypto');
 const fail=(status,message)=>Object.assign(Error(message),{status});
+const {WAHID,isWahid,reasons}=require('./staff-session-pay');
 const states=['Hadir melatih','Hadir menunggu murid','Izin','Sakit','Libur'];
 const worked=s=>states.slice(0,2).includes(s);
 const mins=s=>/^([01]\d|2[0-3]):[0-5]\d$/.test(s||'')?Number(s.slice(0,2))*60+Number(s.slice(3)):null;
 function person(staff,user){const heads=staff.filter(u=>u.role==='coach'&&/\badhi\b/i.test(u.nama));return user.role==='prestasi'&&heads.length===1?String(heads[0].id):String(user.id);}
 function slots(staff,user,schedules,month){
- const ownId=person(staff,user),found=new Map(),put=s=>{const key=[s.tanggal,s.mulai,s.selesai].join('|'),old=found.get(key);if(old){for(const c of s.classes)if(!old.classes.includes(c))old.classes.push(c);for(const id of s.sourceIds)if(!old.sourceIds.includes(id))old.sourceIds.push(id);old.libur=old.libur||s.libur;return;}found.set(key,s);};
- for(const s of schedules)if(s.tanggal?.startsWith(month)&&mins(s.mulai)!==null&&mins(s.selesai)>mins(s.mulai)&&!s.regularFixedRetired&&(R.assigned(s,user.id)||String(s.coachId)===ownId||s.coachIds?.map(String).includes(ownId))&&(!s.weeklyKey||!R.isRegular(s)||s.atletIds?.length||s.statusSesi==='Libur'))put({tanggal:s.tanggal,mulai:s.mulai,selesai:s.selesai,classes:[s.jenisKelas],sourceIds:[String(s.id)],libur:s.statusSesi==='Libur'});
+ const ownId=person(staff,user),found=new Map(),venueCounts=new Map();
+ function put(slot){
+  const timeKey=[slot.tanggal,slot.mulai,slot.selesai].join('|'),key=timeKey+'|'+slot.lokasi,old=found.get(key);
+  if(!old){found.set(key,{...slot,key:timeKey});venueCounts.set(timeKey,(venueCounts.get(timeKey)||0)+1);return;}
+  old.classes=[...new Set([...old.classes,...slot.classes])];
+  old.sourceIds.push(...slot.sourceIds);
+  old.libur=isWahid(slot.lokasi)?old.libur&&slot.libur:old.libur||slot.libur;
+ }
+ for(const s of schedules)if(s.tanggal?.startsWith(month)&&mins(s.mulai)!==null&&mins(s.selesai)>mins(s.mulai)&&!s.regularFixedRetired&&(R.assigned(s,user.id)||String(s.coachId)===ownId||s.coachIds?.map(String).includes(ownId))&&(!s.weeklyKey||!R.isRegular(s)||s.atletIds?.length||s.statusSesi==='Libur')){
+  put({tanggal:s.tanggal,mulai:s.mulai,selesai:s.selesai,lokasi:isWahid(s.lokasi)?WAHID:s.lokasi||'',classes:[s.jenisKelas],sourceIds:[String(s.id)],libur:s.statusSesi==='Libur'});
+ }
  // Available Regular times are choices, not automatic staff attendance or child bookings.
  if(/\b(fauzan|ilyas)\b/i.test(user.nama))for(let date=month+'-01';date<=B.monthEnd(month+'-01');date=B.addDays(date,1)){
   const day=new Date(date+'T12:00:00Z').getUTCDay();if(!day)continue;for(const hour of day===6?[8,9,15,16]:[15,16]){
-   const start=String(hour).padStart(2,'0')+':00',end=String(hour+1).padStart(2,'0')+':00',key=[date,start,end].join('|');if(!found.has(key))put({tanggal:date,mulai:start,selesai:end,classes:['Regular Class (fleksibel)'],sourceIds:[],libur:false});
+   const start=String(hour).padStart(2,'0')+':00',end=String(hour+1).padStart(2,'0')+':00',key=[date,start,end].join('|');if(!venueCounts.has(key))put({lokasi:'Kolam Renang Pondok Selfie',tanggal:date,mulai:start,selesai:end,classes:['Regular Class (fleksibel)'],sourceIds:[],libur:false});
   }
  }
- return [...found.values()].sort((a,b)=>a.tanggal.localeCompare(b.tanggal)||a.mulai.localeCompare(b.mulai)).map(s=>({...s,key:[s.tanggal,s.mulai,s.selesai].join('|'),kelas:s.classes.join(', ')}));
+ return [...found.values()].sort((a,b)=>a.tanggal.localeCompare(b.tanggal)||a.mulai.localeCompare(b.mulai)).map(s=>({...s,key:venueCounts.get(s.key)>1?s.key+'|'+s.lokasi:s.key,wahid:isWahid(s.lokasi),kelas:s.classes.join(', ')}));
 }
 function mount(app,h){const {pool,wrap,transaction,rows,audit}=h;
  require('./staff-check-in').mount(app,h);
@@ -27,7 +37,7 @@ function mount(app,h){const {pool,wrap,transaction,rows,audit}=h;
    const records=(await rows(db,'absenstaf')).filter(r=>!r.deleted&&r.staffId===id&&r.tanggal.startsWith(month)),verified=(await rows(db,'jamstaf')).filter(r=>!r.deleted&&r.staffId===id&&r.tanggal.startsWith(month));
    for(const r of records)r.review=r.ownerManaged?'Dicatat Owner':r.checkInId?'Tercatat':verified.some(v=>v.tanggal===r.tanggal&&v.mulai<=r.mulai&&v.selesai>=r.selesai)?'Diverifikasi Owner':'Terkirim ke Owner';
    const available=slots(staff,req.user,await rows(db,'jadwal'),month);
-   return {month,today:B.today(),time:B.time(),staffId:id,nama:req.user.nama,states,records:records.sort((a,b)=>b.tanggal.localeCompare(a.tanggal)||b.mulai.localeCompare(a.mulai)),slots:available,replacements:staff.filter(u=>u.active&&u.role==='coach'&&String(u.id)!==id).map(u=>({id:String(u.id),nama:u.nama}))};
+   return {month,today:B.today(),time:B.time(),noTeachingReasons:reasons,staffId:id,nama:req.user.nama,states,records:records.sort((a,b)=>b.tanggal.localeCompare(a.tanggal)||b.mulai.localeCompare(a.mulai)),slots:available,replacements:staff.filter(u=>u.active&&u.role==='coach'&&String(u.id)!==id).map(u=>({id:String(u.id),nama:u.nama}))};
   });res.json(data);
  }));
  app.post('/api/coach/staff-attendance',coach,wrap(async(req,res)=>{

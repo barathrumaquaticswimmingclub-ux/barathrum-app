@@ -28,6 +28,41 @@ const B=require('./business'),{initDb,createApp,passwordHash}=require('./server'
  await call(ilyas,'post','/api/coach/staff-attendance',{status:'Hadir melatih'},400);
  await call(ilyas,'post','/api/coach/staff-attendance',{tanggal:'2026-11-26',mulai:'15:00',selesai:'16:00',status:'Izin',catatan:'Keperluan keluarga',requestId:'leave-report-request-123'});
  assert.deepEqual(await snapshot(),before,'No changes to children, schedules or packages');
+ // Wahid attendance, payroll and late holiday reporting via the normal coach and Owner APIs.
+ const panji=supertest.agent(app);await call(panji,'post','/auth/login',{username:'panji',password:'self-attendance-test'});
+ const mkSession=(start,end,extra={})=>insert('jadwal',{tanggal:B.today(),mulai:start,selesai:end,coachId:'4',jenisKelas:'Private Class',lokasi:'Hotel Grand Wahid Salatiga',atletIds:['10'],...extra});
+ const first=await mkSession('14:00','15:00'),second=await mkSession('15:00','16:00');
+ await mkSession('16:00','17:00',{statusSesi:'Libur',alasanLibur:'Kolam ditutup'});
+ await mkSession('17:00','18:00',{atletIds:[]});
+ await mkSession('18:00','19:00',{lokasi:'Kolam Renang Pondok Selfie'});
+ await mkSession('19:00','20:00',{lokasi:'Kolam Renang Pondok Selfie',statusSesi:'Libur'});
+ const slot=h=>B.today()+'|'+h+':00|'+(h+1)+':00';
+ const checkIn={...input,requestId:'wahid-check-in-hours-123',slotKeys:[14,15,16,17,18].map(slot)};
+ await call(panji,'post',url,{...checkIn,slotKeys:[slot(19)]},400);
+ await call(panji,'post',url,{...checkIn,noTeachingReasons:{[slot(18)]:'Tidak ada murid'}},400);
+ await call(panji,'post',url,{...checkIn,slotKeys:[14,15,17,18].map(slot),noTeachingReasons:{[slot(17)]:'Tidak ada murid'}});
+ B.time=()=> '20:00:00';
+ await call(panji,'post',url,{...checkIn,requestId:'late-wahid-holiday-123',slotKeys:[slot(16)]});
+ await insert('absensi',{tanggal:B.today(),jadwalId:first,atletId:'10',status:'Izin'});
+ const payroll=async()=>(await call(owner,'get','/api/owner/staff-hours?month=2026-11')).rows.find(r=>r.id==='4');
+ let pay=await payroll();assert.equal(pay.jamSore,1,'Pondok check-in retains full credit');
+ for(const [start,reason] of [['14:00','Anak izin'],['15:00','Belum ada absensi anak Hadir'],['16:00','Klub libur · Kolam ditutup'],['17:00','Tidak ada murid']]){
+  assert(pay.rincian.some(d=>d.mulai===start&&d.jam===0&&d.keterangan.includes(reason)),reason);
+ }
+ await insert('absensi',{tanggal:B.today(),jadwalId:second,atletId:'10',status:'Hadir'});
+ const substitute=await mkSession('14:30','15:00',{atletIds:['11']});
+ await insert('absensi',{tanggal:B.today(),jadwalId:substitute,atletId:'11',status:'Hadir'});
+ assert.equal((await payroll()).jamSore,2.5,'A partial replacement and a full taught hour both count');
+ const record=(await payroll()).laporanPelatih.find(r=>r.mulai==='17:00');
+ await call(owner,'put','/api/owner/staff-attendance/'+record.id,{...record,status:'Hadir melatih',catatan:'Mengajar anak belum diaktivasi',requestId:'wahid-owner-confirms-taught',expectedRevision:record.revision});
+ assert.equal((await payroll()).jamSore,3.5,'Owner may confirm an unregistered pupil without photo or athlete entry');
+ const {dailyArrivals}=require('./staff-session-pay'),date=B.today(),plans=[14,15,16].map(h=>({tanggal:date,mulai:h+':00',atletIds:['10']}));
+ const arrival=(time,session)=>({tanggal:date,reportedAt:date+'T'+time+'+07:00',mulai:session,checkInId:'55'});
+ assert.equal(dailyArrivals([arrival('13:50:00','15:00'),arrival('13:50:00','16:00')],plans).length,1);
+ assert.equal(dailyArrivals([arrival('13:50:00','16:00')],plans)[0].early,true);
+ assert.equal(dailyArrivals([arrival('13:50:01','16:00')],plans)[0].early,false);
+ assert.equal(dailyArrivals([arrival('14:50:00','16:00')],plans.slice(1))[0].early,true);
+ assert.deepEqual(dailyArrivals([{...arrival('13:00:00','14:00'),checkInId:null}],plans),[]);
  await db.close();
  const dom=new JSDOM('<div id="dashboard"></div><div id="records"></div><div id="sectionSummary"></div><div id="wfBody"></div><input id="search"><select id="filter"></select><input id="monthFilter">',{runScripts:'outside-only',url:'https://brtm.test'}),w=dom.window;
  w.eval(`var title={},icons={},descriptions={},S={user:{id:'2',role:'coach'},section:'dashboard',config:{today:'2026-11-25'},staffAttendance:${JSON.stringify(own)}};var $=id=>document.getElementById(id),isOwner=()=>S.user?.role==='owner',menuKeys=()=>['dashboard','absensi','perkembangan'],canWrite=()=>false,configureFilter=()=>{},renderList=()=>{},renderDashboard=()=>{$('dashboard').innerHTML='';},showLogin=()=>{},esc=String,displayDate=String;`);

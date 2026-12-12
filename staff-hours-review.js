@@ -1,5 +1,6 @@
 'use strict';
 const B=require('./business'),R=require('./regular');
+const {isWahid,sessionPay,dailyArrivals}=require('./staff-session-pay');
 const fail=(status,message)=>Object.assign(Error(message),{status});
 const mins=s=>/^([01]\d|2[0-3]):[0-5]\d$/.test(s||'')?Number(s.slice(0,2))*60+Number(s.slice(3)):null;
 const clock=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
@@ -31,16 +32,23 @@ function augment(report,{staff,schedules,attendance,athletes,workRecords=[],staf
  const plans=[...schedules,...historical(schedules,weeklySlots,slotChanges,report.month,report.asOf<report.end?report.asOf:report.end)].filter(inMonth);
  for(const u of coaches)if(canonical(u.id)===String(u.id)&&!report.rows.some(r=>r.id===String(u.id))&&(workRecords.some(r=>canonical(r.staffId)===String(u.id))||staffAttendance.some(r=>canonical(r.staffId)===String(u.id))||plans.some(s=>canonical(s.coachId)===String(u.id))))report.rows.push({id:String(u.id),nama:u.nama,jamSore:0,jamPagi:0,menitSore:0,menitPagi:0,rincian:[]});
  const pupil=id=>({id:String(id),nama:athletes.find(a=>String(a.id)===String(id))?.nama||attendance.find(r=>String(r.atletId)===String(id))?.namaAtlet||'Atlet #'+id});
+ const attendanceBySession=new Map();
+ for(const entry of attendance){
+  const id=String(entry.jadwalId);
+  if(!attendanceBySession.has(id))attendanceBySession.set(id,[]);
+  attendanceBySession.get(id).push(entry);
+ }
  for(const row of report.rows){
   const assigned=s=>(s.coachIds?.length?s.coachIds:[s.coachId]).some(id=>canonical(id)===row.id);
-  const own=plans.filter(s=>assigned(s)&&closed(s)&&!s.regularFixedRetired&&(!s.weeklyKey||!R.isRegular(s)||s.atletIds?.length));
+  const assignedPlans=plans.filter(assigned);
+  const own=assignedPlans.filter(s=>closed(s)&&!s.regularFixedRetired&&(!s.weeklyKey||!R.isRegular(s)||s.atletIds?.length));
   const relevant=own.filter(s=>s.atletIds?.length||s.historyOnly||s.statusSesi==='Libur');
   const manual=workRecords.filter(r=>canonical(r.staffId)===row.id&&inMonth(r)&&r.tanggal<=report.asOf);
   // A verified staff record supersedes only its own interval; child attendance is untouched.
-  for(const m of manual){const a=mins(m.mulai),b=mins(m.selesai);
+  for(const m of manual){const pay=sessionPay({...m,ownerVerified:true},assignedPlans,attendanceBySession),credit=worked(m.status)&&!pay?.reason;const a=mins(m.mulai),b=mins(m.selesai);
    row.rincian=row.rincian.flatMap(d=>d.tanggal!==m.tanggal?[d]:cut(mins(d.mulai),mins(d.selesai),[[a,b]]).map(([x,y])=>({...d,mulai:clock(x),selesai:clock(y),menit:d.menit?y-x:0,jam:d.menit?(y-x)/60:0})));
    const parts=new Date(m.tanggal+'T12:00:00Z').getUTCDay()===6?[[a,b]]:[[a,Math.min(b,720)],[Math.max(a,720),b]].filter(([x,y])=>y>x);
-   for(const [x,y] of parts)row.rincian.push({tanggal:m.tanggal,hari:day(m.tanggal),mulai:clock(x),selesai:clock(y),kategori:period(m.tanggal,clock(x)),menit:worked(m.status)?y-x:0,jam:worked(m.status)?(y-x)/60:0,status:m.status,keterangan:m.status+' · Diverifikasi Owner: '+m.alasan,kelas:[{nama:m.kelas||'Jam tugas staf',atlet:(m.atletIds||[]).map(pupil)}],verificationId:m.id,expectedRevision:m.revision,ownerVerified:true,alasan:m.alasan,recordStart:m.mulai,recordEnd:m.selesai,recordSourceId:m.sourceId});
+   for(const [x,y] of parts)row.rincian.push({tanggal:m.tanggal,hari:day(m.tanggal),mulai:clock(x),selesai:clock(y),kategori:period(m.tanggal,clock(x)),menit:credit?y-x:0,jam:credit?(y-x)/60:0,status:m.status,keterangan:m.status+(pay?.reason?' · '+pay.reason:'')+' · Diverifikasi Owner: '+m.alasan,kelas:[{nama:m.kelas||'Jam tugas staf',atlet:(m.atletIds||[]).map(pupil)}],verificationId:m.id,expectedRevision:m.revision,ownerVerified:true,alasan:m.alasan,recordStart:m.mulai,recordEnd:m.selesai,recordSourceId:m.sourceId});
   }
   const settled=d=>d.ownerVerified||d.status==='Melatih'||d.status==='Libur';
   // Empty or unfilled sessions are unresolved STAFF presence, never proof of absence.
@@ -58,6 +66,7 @@ function augment(report,{staff,schedules,attendance,athletes,workRecords=[],staf
    for(const [x,y] of cut(mins(s.mulai),mins(s.selesai),covered))row.rincian.push({tanggal:s.tanggal,hari:day(s.tanggal),mulai:clock(x),selesai:clock(y),kategori:period(s.tanggal,clock(x)),menit:0,jam:0,status:'Perlu verifikasi',keterangan:(s.historyOnly?'Jadwal mingguan historis':'Jadwal tercatat')+' · Kehadiran staf belum diverifikasi',kelas:[{nama:s.jenisKelas,atlet:(s.atletIds||[]).map(pupil)}],perluVerifikasi:true});
   }
   row.laporanPelatih=staffAttendance.filter(m=>!m.deleted&&canonical(m.staffId)===row.id&&m.tanggal.startsWith(report.month)).map(m=>({...m,review:manual.some(v=>v.tanggal===m.tanggal&&v.mulai<=m.mulai&&v.selesai>=m.selesai)?'Diverifikasi Owner':'Menunggu verifikasi'}));
+  row.kedatangan=dailyArrivals(row.laporanPelatih,assignedPlans);
   for(const m of row.laporanPelatih){
    if(m.review==='Diverifikasi Owner'||m.tanggal>report.asOf||m.tanggal===report.asOf&&m.selesai>now.slice(0,5))continue;
    const a=mins(m.mulai),b=mins(m.selesai),evidence=row.rincian.filter(d=>d.tanggal===m.tanggal&&d.status==='Melatih').map(d=>[mins(d.mulai),mins(d.selesai)]);
@@ -73,8 +82,26 @@ function augment(report,{staff,schedules,attendance,athletes,workRecords=[],staf
   for(const m of explicit){
    const listed=row.laporanPelatih.find(r=>r.id===m.id);if(listed)listed.review=closed(m)?(m.ownerManaged?'Dicatat Owner':'Tercatat'):'Menunggu sesi selesai';
    if(!closed(m))continue;
-   const a=mins(m.mulai),b=mins(m.selesai),parts=new Date(m.tanggal+'T12:00:00Z').getUTCDay()===6?[[a,b]]:[[a,Math.min(b,720)],[Math.max(a,720),b]].filter(([x,y])=>y>x);
-   for(const [x,y] of parts)row.rincian.push({tanggal:m.tanggal,hari:day(m.tanggal),mulai:clock(x),selesai:clock(y),kategori:period(m.tanggal,clock(x)),menit:worked(m.status)?y-x:0,jam:worked(m.status)?(y-x)/60:0,status:m.status,keterangan:m.status+(m.entryTiming==='Diisi setelah sesi'?' · Diisi setelah sesi':'')+(m.catatan?' · '+m.catatan:''),kelas:[{nama:m.kelas||'Latihan tambahan',atlet:(m.atletIds||[]).map(pupil)}],staffReportId:m.id,coachReported:true,perluVerifikasi:false,checkInId:m.checkInId});
+   const start=mins(m.mulai),end=mins(m.selesai),bounds=new Set([start,end]);
+   if(new Date(m.tanggal+'T12:00:00Z').getUTCDay()!==6&&start<720&&end>720)bounds.add(720);
+   const wahidPlans=assignedPlans.filter(s=>isWahid(s.lokasi)&&s.tanggal===m.tanggal&&s.mulai<m.selesai&&m.mulai<s.selesai);
+   if(!m.lokasi||isWahid(m.lokasi))for(const s of wahidPlans){
+    bounds.add(Math.max(start,mins(s.mulai)));bounds.add(Math.min(end,mins(s.selesai)));
+   }
+   const times=[...bounds].sort((a,b)=>a-b),reasons=new Set();let pending=false,credited=0;
+   for(let i=1;i<times.length;i++){
+    const x=times[i-1],y=times[i],mulai=clock(x),selesai=clock(y);
+    const pay=worked(m.status)?sessionPay(m,assignedPlans,attendanceBySession,mulai,selesai):null;
+    const minutes=worked(m.status)&&!pay?.reason?y-x:0;
+    const status=pay?.reason?'Hadir · '+pay.reason:pay&&minutes?'Hadir melatih':m.status;
+    if(pay?.reason)reasons.add(pay.reason);
+    pending||=!!pay?.pending;credited+=minutes;
+    row.rincian.push({tanggal:m.tanggal,hari:day(m.tanggal),mulai,selesai,kategori:period(m.tanggal,mulai),menit:minutes,jam:minutes/60,status,keterangan:status+(m.entryTiming==='Diisi setelah sesi'?' · Diisi setelah sesi':'')+(m.catatan?' · '+m.catatan:''),kelas:[{nama:m.kelas||'Latihan tambahan',atlet:(m.atletIds||[]).map(pupil)}],staffReportId:m.id,coachReported:true,perluVerifikasi:!!pay?.pending,checkInId:m.checkInId});
+   }
+   if(listed&&reasons.size){
+    listed.payrollReason=[...reasons].join(', ');
+    listed.review=(pending?'Menunggu absensi anak · ':'')+credited+' menit · '+listed.payrollReason;
+   }
   }
   row.rincian.sort((a,b)=>a.tanggal.localeCompare(b.tanggal)||a.mulai.localeCompare(b.mulai));
   const minutes=kind=>{const dates=[...new Set(row.rincian.map(d=>d.tanggal))];return dates.reduce((n,date)=>n+union(row.rincian.filter(d=>d.tanggal===date&&d.kategori===kind&&d.menit>0).map(d=>[mins(d.mulai),mins(d.selesai)])),0);};
