@@ -1,9 +1,7 @@
-// Private reader for the existing BRTM recruitment response sheet.
-// Set these three values in this private Apps Script installation.
-// KEY_HASH is SHA-256 of a random 256-bit server key, never the key itself.
+// Install as a private standalone Apps Script. No web deployment is required.
 const SOURCE_ID = '__SHEET_ID__';
 const TAB_ID = '__TAB_ID__';
-const KEY_HASH = '__KEY_HASH__';
+const ENDPOINT = 'https://barathrum-app-production.up.railway.app/integrations/coach-recruitment';
 
 function source_() {
   const book = SpreadsheetApp.openById(SOURCE_ID);
@@ -49,46 +47,64 @@ function snapshot_() {
   return {headers, rows};
 }
 
-function photo_(request) {
-  const {sheet} = source_();
-  const headers = sheet.getRange(1,1,1,sheet.getLastColumn()).getDisplayValues()[0];
-  const col = headers.indexOf('Unggah foto diri terbaru');
-  if (col < 0 || !Number.isInteger(request.row) || request.row < 2 || request.row > sheet.getLastRow()) throw Error('Foto tidak tersedia.');
-  const fileId = String(request.fileId || '');
-  if (!/^[\w-]{10,180}$/.test(fileId)) throw Error('File tidak valid.');
-  const cell = sheet.getRange(request.row, col + 1);
-  const listed = links_(cell.getRichTextValue(), cell.getDisplayValue());
-  const matches = listed.some(url => {
-    const m = /^https:\/\/(?:drive|docs)\.google\.com\/(?:file\/d\/([\w-]+)|open\?(?:[^#]*&)?id=([\w-]+))(?:[/?&#]|$)/.exec(url);
-    return !!m && (m[1] || m[2]) === fileId;
-  });
-  if (!matches) throw Error('Foto tidak sesuai dengan baris.');
-  const file = DriveApp.getFileById(fileId);
-  const thumb = file.getThumbnail();
-  const blob = thumb || (file.getSize() <= 10*1024*1024 && /^image\//.test(file.getMimeType()) ? file.getBlob() : null);
-  if (!blob) throw Error('Pratinjau belum tersedia.');
-  return {base64: Utilities.base64Encode(blob.getBytes())};
+function post_(action, data) {
+  const key = PropertiesService.getScriptProperties().getProperty('serverKey');
+  if (!key) throw Error('Jalankan periksaKonfigurasi terlebih dahulu.');
+  const response = UrlFetchApp.fetch(ENDPOINT, {method:'post', contentType:'application/json',
+    headers:{Authorization:'Bearer ' + key}, followRedirects:false, muteHttpExceptions:true,
+    payload:JSON.stringify(Object.assign({action}, data))});
+  if (response.getResponseCode() !== 200) throw Error('Sinkronisasi BRTM gagal (HTTP ' + response.getResponseCode() + ').');
+  return JSON.parse(response.getContentText());
 }
 
-function json_(value) {
-  return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON);
-}
-function doPost(e) {
-  try {
-    if (!e || !e.postData || e.postData.contents.length > 2048) return json_({ok:false});
-    const request = JSON.parse(e.postData.contents);
-    if (!/^[a-f0-9]{64}$/.test(request.key || '')) return json_({ok:false});
-    const hash = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, request.key)
-      .map(b => ('0' + ((b+256)%256).toString(16)).slice(-2)).join('');
-    let mismatch = hash.length ^ KEY_HASH.length;
-    for (let i=0;i<hash.length;i++) mismatch |= hash.charCodeAt(i) ^ KEY_HASH.charCodeAt(i);
-    if (mismatch !== 0) return json_({ok:false});
-    if (request.action === 'list') return json_({ok:true, data:snapshot_()});
-    if (request.action === 'photo') return json_({ok:true, data:photo_(request)});
-  } catch (_) { return json_({ok:false}); }
-  return json_({ok:false});
-}
-function cekSumber() {
+// Run once and copy only the verification digest to Railway. Never print the key.
+function periksaKonfigurasi() {
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('serverKey')) props.setProperty('serverKey', (Utilities.getUuid()+Utilities.getUuid()).replace(/-/g,''));
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, props.getProperty('serverKey'))
+    .map(b => ('0'+((b+256)%256).toString(16)).slice(-2)).join('');
   const data = snapshot_();
-  console.log('Kolom: %s. Pelamar: %s.', data.headers.length, data.rows.length);
+  console.log('Kolom: '+data.headers.length+'. Pelamar: '+data.rows.length+'. Verifikasi Railway: '+digest);
+}
+
+function kirim_(force) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) return;
+  try {
+    const started = Date.now();
+    const modified = DriveApp.getFileById(SOURCE_ID).getLastUpdated().toISOString();
+    const check = post_('check', {modified});
+    if (!force && !check.required) return;
+    const data = snapshot_();
+    const accepted = post_('snapshot',{started,modified,data});
+    // Only read files returned for photo cells in this very snapshot.
+    const col = data.headers.indexOf('Unggah foto diri terbaru');
+    const photoIds = new Set();
+    data.rows.forEach(row => (row.uploads[col]||[]).forEach(url => {
+      const match = /^https:\/\/(?:drive|docs)\.google\.com\/(?:file\/d\/([\w-]+)|open\?(?:[^#]*&)?id=([\w-]+))(?:[/?&#]|$)/.exec(url);
+      if (match) photoIds.add(match[1] || match[2]);
+    }));
+    (accepted.pending||[]).forEach(id => {
+      if (!photoIds.has(id)) return;
+      let blob;
+      try {
+        const file = DriveApp.getFileById(id);
+        blob = file.getThumbnail() || (file.getSize() <= 10*1024*1024 && /^image\//.test(file.getMimeType()) ? file.getBlob() : null);
+      } catch (_) { blob = null; }
+      post_('photo',{id, base64:blob ? Utilities.base64Encode(blob.getBytes()) : null});
+    });
+  } catch (err) {
+    try { post_('failure',{}); } catch (_) {}
+    throw err;
+  } finally { lock.releaseLock(); }
+}
+function saatMendaftar() { kirim_(true); }
+function cekBerkala() { kirim_(false); }
+function aktifkanSinkronisasi() {
+  kirim_(true);
+  const jobs = ScriptApp.getProjectTriggers();
+  if (!jobs.some(t=>t.getHandlerFunction()==='saatMendaftar'))
+    ScriptApp.newTrigger('saatMendaftar').forSpreadsheet(SOURCE_ID).onFormSubmit().create();
+  if (!jobs.some(t=>t.getHandlerFunction()==='cekBerkala'))
+    ScriptApp.newTrigger('cekBerkala').timeBased().everyMinutes(1).create();
 }
