@@ -15,8 +15,6 @@ async function initDb(db) {
     version bigint NOT NULL DEFAULT 0, modified text, synced_at timestamptz,
     checked_at timestamptz, requested_at timestamptz, failed boolean NOT NULL DEFAULT false)`);
   await db.query('INSERT INTO brtm_recruitment(id) VALUES (1) ON CONFLICT DO NOTHING');
-  await db.query(`CREATE TABLE IF NOT EXISTS brtm_recruitment_photos (
-    id text PRIMARY KEY, image bytea, attempted_at timestamptz)`);
 }
 
 function driveFile(value) {
@@ -81,12 +79,22 @@ function age(birth, day=today()) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(birth) || birth>day) return null;
   return Number(day.slice(0,4))-Number(birth.slice(0,4))-(day.slice(5)<birth.slice(5)?1:0);
 }
-function photoId(a) { return a.documents.find(d=>d.kind==='photo')?.files[0]?.id || null; }
+function listApplicant(applicant) {
+  const file = applicant.documents.find(item => item.kind === 'photo')?.files[0];
+  let preview = null;
+  if (file) {
+    const url = new URL(file.url);
+    url.pathname = '/file/d/' + file.id + '/preview';
+    url.searchParams.delete('id');
+    preview = url.href;
+  }
+  return {id:applicant.id, name:applicant.name, photo:preview, photoFile:file?.url || null};
+}
 function listView(state) {
   const offline = !state.checked_at || Date.now()-new Date(state.checked_at).getTime() > 180000;
   return {syncedAt:state.checked_at && state.synced_at ? state.checked_at : state.synced_at,
     pending:!!state.requested_at, stale:state.failed || offline, ready:!!state.synced_at,
-    applicants:state.applicants.map(a=>({id:a.id,name:a.name,photo:photoId(a)?base+'/'+a.id+'/photo':null}))};
+    applicants:state.applicants.map(listApplicant)};
 }
 
 function mountSource(app,{pool,wrap,transaction}) {
@@ -105,37 +113,21 @@ function mountSource(app,{pool,wrap,transaction}) {
     }
     if (action==='check') {
       const state=(await pool.query('SELECT modified,requested_at,synced_at,failed FROM brtm_recruitment WHERE id=1')).rows[0];
-      const pending=await pool.query("SELECT 1 FROM brtm_recruitment_photos WHERE image IS NULL AND (attempted_at IS NULL OR attempted_at < NOW()-interval '1 hour') LIMIT 1");
-      const required=state.failed || !!state.requested_at || modified!==state.modified || !state.synced_at || Date.now()-new Date(state.synced_at).getTime()>300000 || !!pending.rows.length;
+      const required = state.failed || !!state.requested_at || !state.synced_at ||
+        Date.now() - new Date(state.synced_at).getTime() >= 300000;
       if (!required) await pool.query('UPDATE brtm_recruitment SET checked_at=NOW() WHERE id=1');
       return res.json({required});
     }
     if (action==='snapshot') {
       if (!Number.isSafeInteger(started) || Math.abs(Date.now()-started)>600000 || !Number.isFinite(Date.parse(modified))) throw invalid('Waktu sinkronisasi tidak valid.');
       const applicants=parseSnapshot(req.body.data);
-      const photos=[...new Set(applicants.map(photoId).filter(Boolean))];
-      const pending=await transaction(async db=>{
+      await transaction(async db=>{
         const old=(await db.query('SELECT version FROM brtm_recruitment WHERE id=1 FOR UPDATE')).rows[0];
-        if (Number(old.version)>started) return [];
+        if (Number(old.version)>started) return;
         await db.query(`UPDATE brtm_recruitment SET version=$1,modified=$2,applicants=$3,
           synced_at=NOW(),checked_at=NOW(),failed=false,requested_at=CASE WHEN requested_at>$4 THEN requested_at END WHERE id=1`,
           [started,modified,JSON.stringify(applicants),new Date(started)]);
-        await db.query('DELETE FROM brtm_recruitment_photos WHERE NOT (id=ANY($1::text[]))',[photos]);
-        await db.query('INSERT INTO brtm_recruitment_photos(id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING',[photos]);
-        return (await db.query("SELECT id FROM brtm_recruitment_photos WHERE image IS NULL AND (attempted_at IS NULL OR attempted_at < NOW()-interval '1 hour') ORDER BY attempted_at NULLS FIRST,id LIMIT 12")).rows.map(r=>r.id);
       });
-      return res.json({ok:true,pending});
-    }
-    if (action==='photo') {
-      const {id,base64}=req.body;
-      if (typeof id!=='string' || !/^[\w-]{10,180}$/.test(id)) throw invalid('ID foto tidak valid.');
-      if (!(await pool.query('SELECT 1 FROM brtm_recruitment_photos WHERE id=$1',[id])).rows.length) return res.json({ok:true});
-      let image=null;
-      if (base64) {
-        try { const converted=await require('./images').staff({base64});image=Buffer.from(converted.base64,'base64'); }
-        catch { /* Keep original Drive link available. Retry a missing preview later. */ }
-      }
-      await pool.query('UPDATE brtm_recruitment_photos SET image=COALESCE($2,image),attempted_at=NOW() WHERE id=$1',[id,image]);
       return res.json({ok:true});
     }
     throw invalid('Aksi sinkronisasi tidak dikenal.');
@@ -143,21 +135,16 @@ function mountSource(app,{pool,wrap,transaction}) {
 }
 
 function mountOwner(app,{pool,owner,wrap}) {
-  app.use(base,owner);
+  app.use(base,(req,res,next)=>{ res.set('Cache-Control','private, no-store'); next(); },owner);
   async function state() { return (await pool.query('SELECT * FROM brtm_recruitment WHERE id=1')).rows[0]; }
   app.get(base,wrap(async(req,res)=>res.json(listView(await state()))));
   app.post(base+'/refresh',wrap(async(req,res)=>{
     const result=await pool.query('UPDATE brtm_recruitment SET requested_at=COALESCE(requested_at,NOW()) WHERE id=1 RETURNING *');
     res.json(listView(result.rows[0]));
   }));
-  app.get([base+'/:id',base+'/:id/photo'],wrap(async(req,res)=>{
+  app.get(base+'/:id',wrap(async(req,res)=>{
     const a=(await state()).applicants.find(x=>x.id===req.params.id);
     if (!a) return res.status(404).json({pesan:'Pendaftaran tidak ditemukan. Muat ulang daftar.'});
-    if (req.path.endsWith('/photo')) {
-      const img=(await pool.query('SELECT image FROM brtm_recruitment_photos WHERE id=$1',[photoId(a)])).rows[0]?.image;
-      if (!img) return res.status(404).end();
-      return res.type('image/webp').send(Buffer.from(img));
-    }
     res.json({...a,age:age(a.birth)});
   }));
 }

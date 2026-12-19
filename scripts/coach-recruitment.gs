@@ -1,106 +1,110 @@
-// Install as a private standalone Apps Script. No web deployment is required.
-const SOURCE_ID = '__SHEET_ID__';
-const TAB_ID = '__TAB_ID__';
+/** @OnlyCurrentDoc */
+// Install from Extensions > Apps Script in the BRTM recruitment spreadsheet.
+const SOURCE_ID = '15Kqs9-kBnFtAgR8IThxnbtCReGCtRMX0xagbuIkRLLs';
+const TAB_ID = 2126488811;
 const ENDPOINT = 'https://barathrum-app-production.up.railway.app/integrations/coach-recruitment';
 
-// Sheets accepts the Drive read-only scope already needed to view uploaded photos.
-function snapshot_() {
-  const book = Sheets.Spreadsheets.getByDataFilter({
-    dataFilters:[{gridRange:{sheetId:Number(TAB_ID)}}],
-    includeGridData:true
-  }, SOURCE_ID, {fields:'properties(timeZone),sheets(properties(sheetId),data(rowData(values(formattedValue,effectiveValue,hyperlink,textFormatRuns(format/link)))))'});
-  const sheet = book.sheets && book.sheets[0];
-  if (!sheet || String(sheet.properties.sheetId)!==TAB_ID || book.properties.timeZone!=='Asia/Jakarta')
-    throw Error('Tab atau zona waktu sumber tidak sesuai.');
-  const grid = sheet.data[0].rowData;
-  const value = cell => cell && cell.formattedValue != null ? String(cell.formattedValue) : '';
-  const headers = grid[0].values.map(value);
-  const timeCol = headers.indexOf('Cap waktu');
-  const birthCol = headers.findIndex(h => h.indexOf('Tanggal lahir')===0);
-  const nameCol = headers.indexOf('Nama lengkap');
-  if ([timeCol,birthCol,nameCol].includes(-1)) throw Error('Struktur sumber berubah.');
-  const rows = [];
-  const uploadCols = headers.map((h,i)=>/^unggah /i.test(h)?i:-1).filter(i=>i>=0);
-  for (let i=1;i<grid.length;i++) {
-    const cells = grid[i].values || [];
-    const values = headers.map((_,c)=>value(cells[c]));
-    if (values.every(v=>v==='') || values[nameCol].trim().toUpperCase()==='UJI SISTEM BRTM — BUKAN PELAMAR') continue;
-    const serial = cells[timeCol]?.effectiveValue?.numberValue;
-    const dob = cells[birthCol]?.effectiveValue?.numberValue;
-    if (!Number.isFinite(serial) || !values[nameCol].trim()) throw Error('Baris jawaban belum lengkap.');
-    const uploads = {};
-    uploadCols.forEach(c=>{
-      const cell=cells[c] || {}, urls=new Set();
-      if (cell.hyperlink) urls.add(cell.hyperlink);
-      (cell.textFormatRuns || []).forEach(run=>{if(run.format?.link?.uri) urls.add(run.format.link.uri);});
-      (values[c].match(/https:\/\/[^\s,;]+/g)||[]).forEach(url=>urls.add(url));
-      uploads[c]=Array.from(urls);
-    });
-    const epoch=Date.UTC(1899,11,30), day=86400000;
-    rows.push({row:i+1,values,uploads,time:new Date(epoch+Math.round(serial*day)-7*3600000).toISOString(),
-      birth:Number.isFinite(dob)?new Date(epoch+Math.floor(dob)*day).toISOString().slice(0,10):''});
+function sourceBook_() {
+  const book = SpreadsheetApp.getActiveSpreadsheet();
+  if (!book || book.getId() !== SOURCE_ID || book.getSpreadsheetTimeZone() !== 'Asia/Jakarta') {
+    throw Error('Gunakan project yang terikat ke spreadsheet rekrutmen BRTM.');
   }
-  return {headers,rows};
+  return book;
+}
+
+function uploadLinks_(rich, text) {
+  const links = new Set(text.match(/https:\/\/[^\s,;]+/g) || []);
+  if (rich) {
+    const whole = rich.getLinkUrl();
+    if (whole) links.add(whole);
+    for (const run of rich.getRuns()) {
+      const link = run.getLinkUrl();
+      if (link) links.add(link);
+    }
+  }
+  return Array.from(links);
+}
+
+function snapshot_() {
+  const book = sourceBook_();
+  const sheet = book.getSheets().find(item => item.getSheetId() === TAB_ID);
+  if (!sheet) throw Error('Tab jawaban rekrutmen tidak ditemukan.');
+  const range = sheet.getDataRange();
+  const displayed = range.getDisplayValues();
+  const headers = displayed[0];
+  const timeCol = headers.indexOf('Cap waktu');
+  const birthCol = headers.findIndex(h => h.startsWith('Tanggal lahir'));
+  const nameCol = headers.indexOf('Nama lengkap');
+  if ([timeCol, birthCol, nameCol].includes(-1)) throw Error('Struktur sumber berubah.');
+  const typed = range.getValues();
+  const rich = range.getRichTextValues();
+  const uploadsAt = headers.reduce((cols, label, i) => /^unggah /i.test(label) ? cols.concat(i) : cols, []);
+  const rows = [];
+  for (let i = 1; i < displayed.length; i++) {
+    const values = displayed[i];
+    const name = values[nameCol].trim();
+    if (values.every(v => v === '') || name.toUpperCase() === 'UJI SISTEM BRTM — BUKAN PELAMAR') continue;
+    const time = typed[i][timeCol];
+    const birth = typed[i][birthCol];
+    if (!name || !(time instanceof Date) || !Number.isFinite(time.getTime())) throw Error('Baris jawaban belum lengkap.');
+    const uploads = {};
+    for (const col of uploadsAt) uploads[col] = uploadLinks_(rich[i][col], values[col]);
+    rows.push({row: i + 1, values, uploads, time: time.toISOString(),
+      birth: birth instanceof Date ? Utilities.formatDate(birth, 'Asia/Jakarta', 'yyyy-MM-dd') : ''});
+  }
+  return {headers, rows};
 }
 
 function post_(action, data) {
   const key = PropertiesService.getScriptProperties().getProperty('serverKey');
   if (!key) throw Error('Jalankan periksaKonfigurasi terlebih dahulu.');
-  const response = UrlFetchApp.fetch(ENDPOINT, {method:'post', contentType:'application/json',
-    headers:{Authorization:'Bearer ' + key}, followRedirects:false, muteHttpExceptions:true,
-    payload:JSON.stringify(Object.assign({action}, data))});
+  const response = UrlFetchApp.fetch(ENDPOINT, {
+    method: 'post', contentType: 'application/json', headers: {Authorization: 'Bearer ' + key},
+    followRedirects: false, muteHttpExceptions: true, payload: JSON.stringify(Object.assign({action}, data))
+  });
   if (response.getResponseCode() !== 200) throw Error('Sinkronisasi BRTM gagal (HTTP ' + response.getResponseCode() + ').');
   return JSON.parse(response.getContentText());
 }
 
-// Run once and copy only the verification digest to Railway. Never print the key.
 function periksaKonfigurasi() {
-  const props = PropertiesService.getScriptProperties();
-  if (!props.getProperty('serverKey')) props.setProperty('serverKey', (Utilities.getUuid()+Utilities.getUuid()).replace(/-/g,''));
-  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, props.getProperty('serverKey'))
-    .map(b => ('0'+((b+256)%256).toString(16)).slice(-2)).join('');
   const data = snapshot_();
-  console.log('Kolom: '+data.headers.length+'. Pelamar: '+data.rows.length+'. Verifikasi Railway: '+digest);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const props = PropertiesService.getScriptProperties();
+    if (!props.getProperty('serverKey')) props.setProperty('serverKey', (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ''));
+    const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, props.getProperty('serverKey'))
+      .map(b => ('0' + ((b + 256) % 256).toString(16)).slice(-2)).join('');
+    console.log('Kolom: ' + data.headers.length + '. Pelamar: ' + data.rows.length + '. Verifikasi Railway: ' + digest);
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function kirim_(force) {
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(1000)) return;
+  if (!lock.tryLock(10000)) throw Error('Sinkronisasi sebelumnya masih berjalan.');
   try {
+    if (!force && !post_('check', {}).required) return;
     const started = Date.now();
-    const modified = DriveApp.getFileById(SOURCE_ID).getLastUpdated().toISOString();
-    const check = post_('check', {modified});
-    if (!force && !check.required) return;
-    const data = snapshot_();
-    const accepted = post_('snapshot',{started,modified,data});
-    // Only read files returned for photo cells in this very snapshot.
-    const col = data.headers.indexOf('Unggah foto diri terbaru');
-    const photoIds = new Set();
-    data.rows.forEach(row => (row.uploads[col]||[]).forEach(url => {
-      const match = /^https:\/\/(?:drive|docs)\.google\.com\/(?:file\/d\/([\w-]+)|open\?(?:[^#]*&)?id=([\w-]+))(?:[/?&#]|$)/.exec(url);
-      if (match) photoIds.add(match[1] || match[2]);
-    }));
-    (accepted.pending||[]).forEach(id => {
-      if (!photoIds.has(id)) return;
-      let blob;
-      try {
-        const file = DriveApp.getFileById(id);
-        blob = file.getThumbnail() || (file.getSize() <= 10*1024*1024 && /^image\//.test(file.getMimeType()) ? file.getBlob() : null);
-      } catch (_) { blob = null; }
-      post_('photo',{id, base64:blob ? Utilities.base64Encode(blob.getBytes()) : null});
-    });
+    post_('snapshot', {started, modified: new Date(started).toISOString(), data: snapshot_()});
   } catch (err) {
-    try { post_('failure',{}); } catch (_) {}
+    try { post_('failure', {}); } catch (_) {}
     throw err;
-  } finally { lock.releaseLock(); }
+  } finally {
+    lock.releaseLock();
+  }
 }
+
 function saatMendaftar() { kirim_(true); }
 function cekBerkala() { kirim_(false); }
+
 function aktifkanSinkronisasi() {
+  const book = sourceBook_();
   kirim_(true);
   const jobs = ScriptApp.getProjectTriggers();
-  if (!jobs.some(t=>t.getHandlerFunction()==='saatMendaftar'))
-    ScriptApp.newTrigger('saatMendaftar').forSpreadsheet(SOURCE_ID).onFormSubmit().create();
-  if (!jobs.some(t=>t.getHandlerFunction()==='cekBerkala'))
+  if (!jobs.some(t => t.getHandlerFunction() === 'saatMendaftar'))
+    ScriptApp.newTrigger('saatMendaftar').forSpreadsheet(book).onFormSubmit().create();
+  if (!jobs.some(t => t.getHandlerFunction() === 'cekBerkala'))
     ScriptApp.newTrigger('cekBerkala').timeBased().everyMinutes(1).create();
 }

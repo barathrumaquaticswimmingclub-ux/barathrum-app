@@ -11,8 +11,8 @@ main:has(#recruitmentSummary) .page-heading .eyebrow { color: #c4def4; }
 .recruitment-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,245px),1fr)); gap: 14px; }
 .recruitment-card { border: 1px solid #d3dfe9; background: white; text-align: center; border-radius: 18px; padding: 1.2rem; min-width: 0; width: 100%; max-width: 430px; justify-self: start; }
 .recruitment-portrait { width: min(144px,100%); aspect-ratio: 1; background: #eff4f8; color: #4b5f72; display: grid; place-items: center; border-radius: 14px; margin: auto; overflow: hidden; }
-.recruitment-portrait img { width: 100%; height: 100%; object-fit: contain; }
-.recruitment-portrait [hidden] { display: none; }
+.recruitment-portrait iframe { width: 100%; height: 100%; border: 0; }
+.recruitment-photo-link { display: inline-block; padding: .6rem; color: #174c79; }
 .recruitment-card h2,.recruitment-detail h2 { margin: .8rem 0; overflow-wrap: anywhere; }
 .recruitment-buttons { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .5rem; }
 .recruitment-buttons button,.recruitment-link { min-height: 44px; border-radius: 10px; padding: .6rem .4rem; border: 1px solid #bed4e6; background: #f6fbff; color: #174c79; font-size: .83rem; font-weight: 700; }

@@ -46,15 +46,12 @@
       return;
     }
     root.innerHTML=matches.map(a=>`<article class="recruitment-card"><div class="recruitment-portrait">
-      ${a.photo?`<img src="${esc(a.photo)}" alt="Foto ${esc(a.name)}" loading="lazy">`:''}
-      <span ${a.photo?'hidden':''}>${a.photo?'Pratinjau foto belum tersedia':'Tidak ada foto'}</span></div>
+      ${a.photo ? `<iframe src="${esc(a.photo)}" loading="lazy" title="Foto ${esc(a.name)}" referrerpolicy="no-referrer"></iframe>` : '<span>Tidak ada foto</span>'}</div>
+      ${a.photoFile ? `<a class="recruitment-photo-link" href="${esc(a.photoFile)}" target="_blank" rel="noopener noreferrer">Buka foto di Drive</a>` : ''}
       <h2>${esc(a.name)}</h2><div class="recruitment-buttons">
       <button type="button" data-detail="profile" data-applicant="${esc(a.id)}">PROFIL LENGKAP</button>
       <button type="button" data-detail="pratest" data-applicant="${esc(a.id)}">PRATEST</button></div></article>`).join('');
-    root.querySelectorAll('.recruitment-portrait img').forEach(img=>{
-      const fallback=()=>{img.hidden=true;img.nextElementSibling.hidden=false;};
-      img.onerror=fallback;if (img.complete && !img.naturalWidth) fallback();
-    });
+
   }
   async function update(manual=false) {
     if (!active() || fetching) return;
