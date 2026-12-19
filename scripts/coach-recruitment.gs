@@ -3,48 +3,44 @@ const SOURCE_ID = '__SHEET_ID__';
 const TAB_ID = '__TAB_ID__';
 const ENDPOINT = 'https://barathrum-app-production.up.railway.app/integrations/coach-recruitment';
 
-function source_() {
-  const book = SpreadsheetApp.openById(SOURCE_ID);
-  const sheet = book.getSheets().find(s => String(s.getSheetId()) === TAB_ID);
-  if (!sheet) throw Error('Tab jawaban tidak ditemukan.');
-  return { sheet, zone: book.getSpreadsheetTimeZone() };
-}
-
-function links_(rich, value) {
-  const result = new Set();
-  if (rich) {
-    if (rich.getLinkUrl()) result.add(rich.getLinkUrl());
-    rich.getRuns().forEach(run => { if (run.getLinkUrl()) result.add(run.getLinkUrl()); });
-  }
-  (String(value).match(/https:\/\/[^\s,;]+/g) || []).forEach(url => result.add(url));
-  return Array.from(result);
-}
-
+// Sheets accepts the Drive read-only scope already needed to view uploaded photos.
 function snapshot_() {
-  const {sheet, zone} = source_();
-  const range = sheet.getDataRange();
-  const displayed = range.getDisplayValues();
-  const raw = range.getValues();
-  const rich = range.getRichTextValues();
-  const headers = displayed[0];
+  const book = Sheets.Spreadsheets.getByDataFilter({
+    dataFilters:[{gridRange:{sheetId:Number(TAB_ID)}}],
+    includeGridData:true
+  }, SOURCE_ID, {fields:'properties(timeZone),sheets(properties(sheetId),data(rowData(values(formattedValue,effectiveValue,hyperlink,textFormatRuns(format/link)))))'});
+  const sheet = book.sheets && book.sheets[0];
+  if (!sheet || String(sheet.properties.sheetId)!==TAB_ID || book.properties.timeZone!=='Asia/Jakarta')
+    throw Error('Tab atau zona waktu sumber tidak sesuai.');
+  const grid = sheet.data[0].rowData;
+  const value = cell => cell && cell.formattedValue != null ? String(cell.formattedValue) : '';
+  const headers = grid[0].values.map(value);
   const timeCol = headers.indexOf('Cap waktu');
-  const birthCol = headers.findIndex(h => h.indexOf('Tanggal lahir') === 0);
+  const birthCol = headers.findIndex(h => h.indexOf('Tanggal lahir')===0);
   const nameCol = headers.indexOf('Nama lengkap');
-  if ([timeCol, birthCol, nameCol].includes(-1)) throw Error('Struktur sumber berubah.');
+  if ([timeCol,birthCol,nameCol].includes(-1)) throw Error('Struktur sumber berubah.');
   const rows = [];
-  const uploadCols = headers.map((h,i) => /^unggah /i.test(h) ? i : -1).filter(i => i >= 0);
-  for (let i = 1; i < displayed.length; i++) {
-    const values = displayed[i];
-    if (values.every(v => v === '')) continue;
-    if (values[nameCol].trim().toUpperCase() === 'UJI SISTEM BRTM — BUKAN PELAMAR') continue;
-    const time = raw[i][timeCol], dob = raw[i][birthCol];
-    if (!(time instanceof Date) || !Number.isFinite(time.getTime()) || !values[nameCol].trim()) throw Error('Baris jawaban belum lengkap.');
+  const uploadCols = headers.map((h,i)=>/^unggah /i.test(h)?i:-1).filter(i=>i>=0);
+  for (let i=1;i<grid.length;i++) {
+    const cells = grid[i].values || [];
+    const values = headers.map((_,c)=>value(cells[c]));
+    if (values.every(v=>v==='') || values[nameCol].trim().toUpperCase()==='UJI SISTEM BRTM — BUKAN PELAMAR') continue;
+    const serial = cells[timeCol]?.effectiveValue?.numberValue;
+    const dob = cells[birthCol]?.effectiveValue?.numberValue;
+    if (!Number.isFinite(serial) || !values[nameCol].trim()) throw Error('Baris jawaban belum lengkap.');
     const uploads = {};
-    uploadCols.forEach(c => { uploads[c] = links_(rich[i][c], values[c]); });
-    rows.push({row: i + 1, values, uploads, time: time.toISOString(),
-      birth: dob instanceof Date ? Utilities.formatDate(dob, zone, 'yyyy-MM-dd') : ''});
+    uploadCols.forEach(c=>{
+      const cell=cells[c] || {}, urls=new Set();
+      if (cell.hyperlink) urls.add(cell.hyperlink);
+      (cell.textFormatRuns || []).forEach(run=>{if(run.format?.link?.uri) urls.add(run.format.link.uri);});
+      (values[c].match(/https:\/\/[^\s,;]+/g)||[]).forEach(url=>urls.add(url));
+      uploads[c]=Array.from(urls);
+    });
+    const epoch=Date.UTC(1899,11,30), day=86400000;
+    rows.push({row:i+1,values,uploads,time:new Date(epoch+Math.round(serial*day)-7*3600000).toISOString(),
+      birth:Number.isFinite(dob)?new Date(epoch+Math.floor(dob)*day).toISOString().slice(0,10):''});
   }
-  return {headers, rows};
+  return {headers,rows};
 }
 
 function post_(action, data) {
