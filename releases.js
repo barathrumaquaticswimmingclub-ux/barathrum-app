@@ -28,6 +28,10 @@ function isProtected(req){
 function mount(app,{enforce=false,release=metadata()}={}){
  app.get('/app-release',(req,res)=>res.json(release));
  function page(file,kind){return(req,res)=>{
+  if (kind === 'staff') {
+    const policy = res.get('Content-Security-Policy');
+    res.set('Content-Security-Policy', policy + "; frame-src 'self' https://drive.google.com/file/d/");
+  }
   const data=release.apps[kind];let html=fs.readFileSync(path.join(publicDir,file),'utf8').replaceAll('__BRTM_RELEASE__',release.id).replaceAll('__BRTM_ICON_REVISION__',data.iconRevision).replaceAll('__BRTM_APP__',kind);
   html=html.replace(/(href="[^"?]+\.(?:png|webp))(")/g,'$1?v='+data.iconRevision+'$2');res.type('html').send(html);
  };}
