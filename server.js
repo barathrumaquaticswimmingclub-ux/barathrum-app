@@ -46,6 +46,7 @@ async function initDb(pool) {
   await require('./operations').initDb(pool);
   await N.initDb(pool);
   await SPP.initDb(pool);
+  await require('./recruitment').initDb(pool);
   await require('./community').initDb(pool);
   await require('./tester-reset').initDb(pool);
   await require('./workflow').initDb(pool);
@@ -67,6 +68,7 @@ function createApp({ pool, setupHash = process.env.BRTM_SETUP_HASH || require('.
   app.locals.metaRetired=true;
   require('./whatsapp-payments').mountWebhook(app,{pool,wrap,transaction});
   app.use('/api/owner/whatsapp/invoices',(req,res)=>res.status(410).json({pesan:'Invoice dan kuitansi WhatsApp dinonaktifkan. Dokumen menggunakan email dan BRTM SWIM.'}));
+  require('./recruitment').mountSource(app,{pool,wrap,transaction});
   app.use('/integrations/google-forms',express.json({limit:'8mb'}));
   app.use('/registration/api/submit',express.json({limit:'30mb'}));
   app.use('/swim/api/viewed',express.json({limit:'1mb'}));
@@ -205,6 +207,7 @@ function createApp({ pool, setupHash = process.env.BRTM_SETUP_HASH || require('.
   require('./training-access').mount(app,{pool,wrap,auth,changed,secureCookies});
   require('./training-board').mount(app,{pool,wrap,transaction,rows,audit,limit,aiFetch:trainingAiFetch});
   app.use('/api', auth, changed);
+  require('./recruitment').mountOwner(app,{pool,owner,wrap});
   app.get('/api', (req, res) => res.json({ nama: 'BARATHRUM AQUATIC SWIMMING CLUB', version: APP_VERSION, role: req.user.role }));
   app.get('/api/config', (req, res) => res.json({ classes: B.CLASSES, today: B.today(), timezone: 'Asia/Jakarta', schools: ['DBS','ABA 5','Ebenhaezer','TEC'] }));
 

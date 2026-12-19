@@ -1,0 +1,28 @@
+main:has(#recruitmentSummary) .page-heading {
+  background: #102d50; color: white; padding: 1.2rem; border-radius: 16px;
+  display: flex; flex-wrap: wrap; gap: .8rem; align-items: center;
+}
+main:has(#recruitmentSummary) .page-heading h1 { color: white; line-height: 1.15; font-size: clamp(1.4rem, 4vw, 2rem); }
+main:has(#recruitmentSummary) .page-heading .muted,
+main:has(#recruitmentSummary) .page-heading .eyebrow { color: #c4def4; }
+#recruitmentSummary { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem 1rem; margin: .8rem 0; }
+#recruitmentSummary span { color: #485a70; font-size: .85rem; }
+.recruitment-status { color: #704500; background: #fff5da; padding: .7rem; border-radius: 8px; }
+.recruitment-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,245px),1fr)); gap: 14px; }
+.recruitment-card { border: 1px solid #d3dfe9; background: white; text-align: center; border-radius: 18px; padding: 1.2rem; min-width: 0; width: 100%; max-width: 430px; justify-self: start; }
+.recruitment-portrait { width: min(144px,100%); aspect-ratio: 1; background: #eff4f8; color: #4b5f72; display: grid; place-items: center; border-radius: 14px; margin: auto; overflow: hidden; }
+.recruitment-portrait iframe { width: 100%; height: 100%; border: 0; }
+.recruitment-photo-link { display: inline-block; padding: .6rem; color: #174c79; }
+.recruitment-card h2,.recruitment-detail h2 { margin: .8rem 0; overflow-wrap: anywhere; }
+.recruitment-buttons { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .5rem; }
+.recruitment-buttons button,.recruitment-link { min-height: 44px; border-radius: 10px; padding: .6rem .4rem; border: 1px solid #bed4e6; background: #f6fbff; color: #174c79; font-size: .83rem; font-weight: 700; }
+.recruitment-detail { width: min(640px, calc(100% - 20px)); max-height: 90dvh; padding: 0; border: 0; border-radius: 16px; overflow: auto; }
+.recruitment-detail .dialog-head { position: sticky; top: 0; z-index: 1; background: #102d50; color: white; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: .9rem 1rem; }
+.recruitment-detail .dialog-head h2 { margin: .25rem 0; color: white; }
+.recruitment-detail .dialog-head button { min-height: 44px; min-width: 44px; border-radius: 50%; color: #102d50; }
+.recruitment-body { padding: 1rem; color: #122d47; overflow-wrap: anywhere; }
+.recruitment-detail dt,.recruitment-answer strong { font-weight: 700; color: #34536e; }
+.recruitment-detail dd,.recruitment-answer p { margin: .35rem 0 1rem; white-space: pre-wrap; }
+.recruitment-link { display: inline-flex; align-items: center; margin: .2rem; }
+.recruitment-detail h3 { margin: .8rem 0; padding: .6rem; background: #eaf2f8; border-radius: 7px; }
+.recruitment-answer { padding: .6rem 0; border-bottom: 1px solid #d3dfe9; }
