@@ -375,7 +375,17 @@ function mount(app, h) {
     }
     const responseId = String(req.body?.responseId || ''); if (!/^[\w-]{1,250}$/.test(responseId)) throw fail(400, 'ID jawaban tidak valid');
     let data, validationError = '';
-    try { data = cleanPayload(req.body.data, kind); data.foto=await require('./images').compress(data.foto); }
+    try {
+      const input = req.body.data;
+      if (kind === 'prestasi' && input?.foto) {
+        // Drive may send HEIC or a generic MIME type. Decode before profile validation.
+        const foto = await require('./images').staff(input.foto);
+        data = cleanPayload({ ...input, foto }, kind);
+      } else {
+        data = cleanPayload(input, kind);
+        data.foto = await require('./images').compress(data.foto);
+      }
+    }
     catch (e) {
       if (e.status !== 400 || !req.body.data || typeof req.body.data !== 'object' || Array.isArray(req.body.data)) throw e;
       validationError = e.message; data = {};
