@@ -529,6 +529,9 @@ if (require.main === module) {
   const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.DATABASE_URL ? { rejectUnauthorized: false } : false, max: 10 });
   initDb(pool).then(()=>SPP.migrate(pool)).then(() => {
     const app = createApp({ pool });
+    app.locals.importPendingForms()
+      .then(n=>console.log('BRTM processed pending registrations',n))
+      .catch(e=>console.error('BRTM pending registration import failed',e.code||e.name));
     let rosterAudited=false;
     let proofArchiving=false;
     const proofTimer=setInterval(async()=>{if(proofArchiving)return;proofArchiving=true;try{await app.locals.archiveWhatsAppProofs();await app.locals.deliverBillingEmails();}catch{console.warn('BRTM incoming proof/email worker pending');}finally{proofArchiving=false;}},30000);proofTimer.unref();

@@ -345,7 +345,6 @@ function mount(app, h) {
     catch (e) { if (target === 'new') throw e; p = {}; }
     let a;
     if (target === 'new') {
-      if(require('./roster-identity').registrationMatch(await rows(db,'atlet'),p).possible.length)throw fail(409,'Data anak sama persis dengan data yang sudah terdaftar. Pendaftaran duplikat ditolak.');
       const profile={...p};delete profile.foto;
       a = await save(db, system, 'atlet', { ...profile, status: 'Aktif', sumber: source }, null);
     } else {
@@ -361,6 +360,43 @@ function mount(app, h) {
     await db.query("UPDATE brtm_registrations SET status='Tersambung',athlete_id=$1,note=$2 WHERE id=$3", [a.id, target === 'new' ? 'Atlet baru dibuat' : 'Terhubung ke atlet lama; riwayat dipertahankan', registration.id]);
     return a;
   }
+  // One profile per response. Invalid submissions must never provision a family login.
+  async function receiveForm(db, r, problem='') {
+    if (!problem) {
+      try { cleanPayload(r.payload, r.kind); }
+      catch (e) { if (e.status !== 400) throw e; problem = e.message; }
+    }
+    if (!problem) {
+      await applyRegistration(db,r,'new');
+      return 'Tersambung';
+    }
+    const raw = r.payload || {};
+    const field = k => typeof raw[k] === 'string' ? raw[k].trim().slice(0,500) : '';
+    const nama = field('nama').slice(0,150);
+    const group = r.kind === 'prestasi' ? 'Prestasi Class' : B.canonical(field('kelompok'));
+    const note = 'Lengkapi profil sebelum aktivasi. ' + problem;
+    if (!nama) {
+      await db.query("UPDATE brtm_registrations SET status='Tanpa nama',note=$1 WHERE id=$2",[note,r.id]);
+      return 'Tanpa nama';
+    }
+    const profile = {nama, status:'Nonaktif', sumber:'Google Form', catatan:note,
+      kelompok:Object.hasOwn(B.CLASSES,group) && (r.kind==='prestasi'||group!=='Prestasi Class') ? group : ''};
+    for(const k of ['namaPanggilan','tempatLahir','sekolah','kelasSekolah','alamat','namaOrtu','tujuan','riwayatRenang','jadwalPilihan']) profile[k]=field(k);
+    const birth=field('tanggalLahir').replace(/^(\d{2})-(\d{2})-(\d{4})$/, '$3-$2-$1');
+    if(B.validDate(birth)&&birth<=B.today()) profile.tanggalLahir=birth;
+    if(['Laki-laki','Perempuan'].includes(field('jk'))) profile.jk=field('jk');
+    if(/^\+?[0-9 ()-]{8,25}$/.test(field('noHpOrtu'))) profile.noHpOrtu=field('noHpOrtu');
+    if(field('emailOrtu')&&require('./billing-policy').email(field('emailOrtu'))) profile.emailOrtu=field('emailOrtu');
+    const a=await save(db,system,'atlet',profile,null);
+    await db.query("UPDATE brtm_registrations SET status='Tersambung',athlete_id=$1,note=$2 WHERE id=$3",[a.id,note,r.id]);
+    return 'Tersambung';
+  }
+  app.locals.importPendingForms = () => transaction(async db=>{
+    await db.query('SELECT id FROM brtm_install WHERE id=1 FOR UPDATE');
+    const pending=await db.query("SELECT * FROM brtm_registrations WHERE status='Perlu diperiksa' AND athlete_id IS NULL ORDER BY id FOR UPDATE");
+    for(const r of pending.rows) await receiveForm(db,r);
+    return pending.rows.length;
+  });
   require('./registration').mount(app,{pool,wrap,transaction,rows,limit,cleanPayload,applyRegistration});
   app.post('/integrations/google-forms/:kind', wrap(async (req, res) => {
     const kind = req.params.kind; if (!['prestasi','nonprestasi'].includes(kind)) throw fail(404, 'Formulir tidak ditemukan');
@@ -396,18 +432,10 @@ function mount(app, h) {
       if(!data.emailOrtu)data.emailOrtu=require('./registration-email').extract(req.body.data);
       const old = (await c.query('SELECT id,status FROM brtm_registrations WHERE kind=$1 AND response_id=$2', [kind, responseId])).rows[0];
       if (old) return { status: old.status, duplicate: true };
-      const r = (await c.query("INSERT INTO brtm_registrations (kind,response_id,payload,status) VALUES ($1,$2,$3,'Perlu diperiksa') RETURNING *", [kind, responseId, JSON.stringify(data)])).rows[0];
-      if (validationError) {
-        await c.query('UPDATE brtm_registrations SET note=$1 WHERE id=$2', ['Data belum valid: ' + validationError + '. Perbaiki profil atlet di BRTM, lalu hubungkan ke atlet yang benar.', r.id]);
-        await c.query('UPDATE brtm_form_keys SET last_received_at=NOW() WHERE kind=$1', [kind]);
-        return { status: 'Perlu diperiksa' };
-      }
-      const match=require('./roster-identity').registrationMatch(await rows(c,'atlet'),data);
-      if(match.possible.length){
-        await c.query('UPDATE brtm_registrations SET status=$1,note=$2 WHERE id=$3',['Ditolak duplikat','Seluruh biodata anak sama persis dengan data yang sudah terdaftar; tidak membuat atlet baru.',r.id]);
-      }else await applyRegistration(c,r,'new');
+      const r = (await c.query("INSERT INTO brtm_registrations (kind,response_id,payload,status) VALUES ($1,$2,$3,'Diproses') RETURNING *", [kind, responseId, JSON.stringify(data)])).rows[0];
+      const status = await receiveForm(c, r, validationError);
       await c.query('UPDATE brtm_form_keys SET last_received_at=NOW() WHERE kind=$1', [kind]);
-      return {status:match.possible.length?'Ditolak duplikat':'Tersambung',duplicateData:match.possible.length>0};
+      return {status};
     }); res.json({ ok: true, ...result });
   }));
   app.post('/api/pendaftaran/:id/hubungkan', ...admin, wrap(async (req, res) => {

@@ -54,11 +54,11 @@ async function main(){
   const send=(kind,payload,token=config.keys[kind])=>anon.post('/integrations/google-forms/'+kind).set('Authorization','Bearer '+token).send(payload);
   const payload={foto:{mime:'image/png',base64:require('fs').readFileSync('public/icons/brtm-brand-512.png').toString('base64')},nama:'Form Baru',tanggalLahir:'2018-02-10',jk:'Laki-laki',noHpOrtu:'081234567899',kelompok:'Group Class',alamat:'Alamat privat'};
   await body(send('nonprestasi',{responseId:'test-1',data:payload},'bad'),401);
-  assert.equal((await body(send('nonprestasi',{responseId:'invalid',data:{...payload,kelompok:'Prestasi Class'}}))).status,'Perlu diperiksa');checks++;
+  assert.equal((await body(send('nonprestasi',{responseId:'invalid',data:{...payload,kelompok:'Prestasi Class'}}))).status,'Tersambung');checks++;
   let r=await body(send('nonprestasi',{responseId:'test-1',data:payload}));assert.equal(r.status,'Tersambung');checks++;
   r=await body(send('nonprestasi',{responseId:'test-1',data:payload}));assert.equal(r.duplicate,true);checks++;
-  r=await body(send('nonprestasi',{responseId:'test-2',data:payload}));assert.equal(r.status,'Ditolak duplikat');checks++;
-  let athletes=await body(owner.get('/api/atlet'));assert.equal(athletes.filter(x=>x.nama===payload.nama).length,1);checks++;
+  r=await body(send('nonprestasi',{responseId:'test-2',data:payload}));assert.equal(r.status,'Tersambung');checks++;
+  let athletes=await body(owner.get('/api/atlet'));assert.equal(athletes.filter(x=>x.nama===payload.nama && x.status==='Aktif').length,2);checks++;
   r=await body(send('nonprestasi',{responseId:'ambiguous',data:{...payload,nama:a.nama,tanggalLahir:a.tanggalLahir,noHpOrtu:a.noHpOrtu,kelompok:'Private Class'}}));assert.equal(r.status,'Tersambung');checks++;
   let registrations=await body(owner.get('/api/pendaftaran'));const pending=registrations.find(x=>x.response_id==='ambiguous');
   await body(write(owner,'post','/api/pendaftaran/'+pending.id+'/hubungkan',{atletId:a.id}),409);
@@ -72,9 +72,9 @@ async function main(){
   await body(send('prestasi',{action:'register',formId:'test_form_id_123',formUrl:'https://evil.test/viewform'}),400);
   const photo={mime:'image/png',base64:require('fs').readFileSync('public/icons/brtm-brand-512.png').toString('base64')};
   const revised={...payload,emailOrtu:'wali@example.com',nama:'Form Profil Lengkap',namaPanggilan:'Profil',namaOrtu:'Wali Profil',tanggalLahir:'21-05-2018',sekolah:'SD Contoh',kelasSekolah:'2',tujuan:'Belajar renang',foto:photo,persetujuan:'Saya telah membaca dan menyetujui ketentuan BRTM.',versiKetentuan:'BRTM-2026-11-08',jadwalPilihan:'Hari yang dipilih — selain Regular: Senin; Jam yang dipilih — selain Regular: 07.00–08.00'};
-  assert.equal((await body(send('nonprestasi',{responseId:'revised-no-consent',data:{...revised,persetujuan:''}}))).status,'Perlu diperiksa');
+  assert.equal((await body(send('nonprestasi',{responseId:'revised-no-consent',data:{...revised,persetujuan:''}}))).status,'Tersambung');
   assert.equal((await body(send('nonprestasi',{responseId:'revised-valid',data:revised}))).status,'Tersambung');
-  const full=(await body(owner.get('/api/atlet'))).find(x=>x.nama===revised.nama);assert.equal(full.jadwalPilihan,revised.jadwalPilihan);assert.equal(full.tanggalLahir,'2018-05-21');assert.equal(full.namaPanggilan,'Profil');assert.equal(full.foto,'/api/atlet/'+full.id+'/foto');
+  const full=(await body(owner.get('/api/atlet'))).find(x=>x.nama===revised.nama&&x.status==='Aktif');assert.equal(full.jadwalPilihan,revised.jadwalPilihan);assert.equal(full.tanggalLahir,'2018-05-21');assert.equal(full.namaPanggilan,'Profil');assert.equal(full.foto,'/api/atlet/'+full.id+'/foto');
   const fullPhoto=(await pool.query('SELECT mime,base64 FROM brtm_photos WHERE athlete_id=$1',[full.id])).rows[0];assert.equal(fullPhoto.mime,'image/webp');
   await body(write(owner,'post','/api/formulir/siapkan'));await body(send('prestasi',{responseId:'stale',data:payload}),401);
   const nonactive=(await body(owner.get('/api/atlet'))).find(x=>x.id===a.id);await body(write(owner,'put','/api/atlet/'+a.id,{...nonactive,status:'Nonaktif'}));
@@ -113,6 +113,12 @@ async function main(){
   assert.equal(accumulated.latihan.rincianKuota.length,2);
   const ownerBalance=await body(owner.get('/api/owner/athlete/'+b.id+'/dashboard'));
   assert.deepEqual(ownerBalance.latihan,accumulated.latihan);
+  await pool.query("INSERT INTO brtm_registrations(kind,response_id,payload,status) VALUES('prestasi','legacy',$1,'Perlu diperiksa')",[JSON.stringify({nama:'Legacy Form'})]);
+  assert.equal(await app.locals.importPendingForms(),1);
+  assert.equal(await app.locals.importPendingForms(),0);
+  const oldForm=(await pool.query("SELECT athlete_id,status FROM brtm_registrations WHERE response_id='legacy'")).rows[0];
+  assert.equal(oldForm.status,'Tersambung');
+  assert.equal((await pool.query('SELECT data FROM data_klub WHERE id=$1',[oldForm.athlete_id])).rows[0].data.status,'Nonaktif');
   await db.close();console.log('PASS '+checks+' BRTM SWIM/form checks: isolation, identity matching, duplicates, quota correction, revocation, Google keys and existing histories.');
 }
 main().catch(e=>{console.error(e);process.exit(1);});

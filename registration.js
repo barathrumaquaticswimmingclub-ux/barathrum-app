@@ -60,10 +60,7 @@ function mount(app,{pool,wrap,transaction,rows,limit,cleanPayload,applyRegistrat
    const schedules=chosen(input,await options(c));
    const jadwalPilihan=schedules.map(s=>`${s.dayLabel} ${s.start}–${s.end} · ${s.place}`).join('; ');
    const data={...clean,jadwalPilihan,schedules:schedules.map(s=>s.value),submissionHash,sumber:'Formulir BRTM',jadwalStatus:'Menunggu konfirmasi admin'};
-   const r=(await c.query("INSERT INTO brtm_registrations(kind,response_id,payload,status) VALUES('nonprestasi',$1,$2,'Perlu diperiksa') RETURNING *",[responseId,JSON.stringify(data)])).rows[0];
-   const athletes=(await rows(c,'atlet')).filter(a=>!a.mergedInto);
-   const match=require('./roster-identity').registrationMatch(athletes,data);
-   if(match.possible.length)throw fail(409,'Data anak sama persis dengan data yang sudah terdaftar. Pendaftaran duplikat ditolak; hubungi admin untuk aktivasi.');
+   const r=(await c.query("INSERT INTO brtm_registrations(kind,response_id,payload,status) VALUES('nonprestasi',$1,$2,'Diproses') RETURNING *",[responseId,JSON.stringify(data)])).rows[0];
    await applyRegistration(c,r,'new','Formulir BRTM');
   });
   // No existing-name, account or athlete identifiers are disclosed on the public route.
